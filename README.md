@@ -37,6 +37,8 @@ An `#include` at the start of a line of a cart pastes the code of the named file
 
 A `.lua` file is PICO-8 Lua when it is in a folder that holds a `.p8` file or in a folder below one. It is also PICO-8 Lua when a `.p8` file or another PICO-8 Lua file includes it. Other `.lua` files stay plain Lua. A language chosen for a file with Change Language Mode or `files.associations` is kept.
 
+General Lua extensions, such as Lua (sumneko.lua) and EmmyLua, also read these files, as standard Lua, and report PICO-8's additions to Lua, such as `+=` and `!=`, as errors. Disable them for PICO-8 workspaces with Disable (Workspace) in the Extensions view.
+
 ## Large workspaces
 
 PICO-8-LS skips the files and folders that `files.exclude` hides. When the PICO-8 files of the workspace hold more than about 20 million characters, PICO-8-LS analyses only some of them. These are the open files, the files that include them, directly or through other files, and the files those include. Problems are then shown only for the open files, and a message says so once. To restore the features for the whole workspace, exclude large folders with `files.exclude`.
