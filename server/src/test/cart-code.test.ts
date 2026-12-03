@@ -1,0 +1,125 @@
+import * as assert from 'assert';
+import { Call, collectCalls } from '../cart-code';
+import { analyzeCode } from '../parser/test/test-utils';
+
+const HEAD = 'pico-8 cartridge // http://www.pico-8.com\nversion 42\n__lua__\n';
+const name = (uri: string) => uri.slice(uri.lastIndexOf('/') + 1);
+const read = (code: string, files: Record<string, string> = {}) => {
+  const { chunk, analysis } = analyzeCode(HEAD + code, files);
+  return collectCalls(chunk, analysis);
+};
+// A call as its file, its line counted from 1 as the errors count it, its column, its name with ? when it is not certain,
+// and its arguments' values, _ for one without a value.
+const show = (call: Call) => `${name(call.file)} ${call.range.start.line + 1}:${call.range.start.character} ${call.name}${call.certain ? '' : '?'}`
+  + `(${call.args.map(arg => arg.value ?? '_').join(',')})`;
+const calls = (code: string, files?: Record<string, string>) => read(code, files).calls.map(show);
+const marks = (code: string, files?: Record<string, string>) => read(code, files).calls.map(call => call.name + (call.certain ? '' : '?'));
+const problems = (code: string, files?: Record<string, string>) => read(code, files).incomplete.map(item => item.kind === 'not-read' ? item.message
+  : `${item.kind} ${name(item.file)} ${item.range.start.line + 1}:${item.range.start.character} ${item.kind === 'syntax-error' ? item.message : item.name}`);
+
+describe('the calls of a cart\'s code', () => {
+  it('collects the nine calls whose base is a bare name, in the forms f(...), f"..." and f{...}', () => {
+    assert.deepStrictEqual(calls('sfx(3) music(1) spr(2) sspr(0,64) fget(5) fset(5,1) mget(1,2) mset(1,2,3) map(0,32)\n'
+      + 'sfx"3" sfx{3} o.sfx(1) o:sfx(1) print(1) sfx()'), [
+      'main_test_file 4:0 sfx(3)', 'main_test_file 4:7 music(1)', 'main_test_file 4:16 spr(2)', 'main_test_file 4:23 sspr(0,64)',
+      'main_test_file 4:34 fget(5)', 'main_test_file 4:42 fset(5,1)', 'main_test_file 4:52 mget(1,2)', 'main_test_file 4:62 mset(1,2,3)',
+      'main_test_file 4:74 map(0,32)', 'main_test_file 5:0 sfx(_)', 'main_test_file 5:7 sfx(_)', 'main_test_file 5:41 sfx()' ]);
+  });
+
+  it('gives the value PICO-8 reads from a literal number: 16.16, wrapped, its fraction cut, with one minus and any parentheses', () => {
+    // m2 q2, and the oracle's 4.num.big for 99999.
+    const table: [string, number][] = [
+      [ '0xffff', -1 ], [ '32767', 32767 ], [ '0x8000', -32768 ], [ '32768', -32768 ], [ '0x7fff.ffff', 32767 + 65535 / 65536 ], [ '65535', -1 ],
+      [ '65536', 0 ], [ '0x10000', 0 ], [ '32767.99999', 32767 + 65535 / 65536 ], [ '0x12345', 9029 ], [ '0.1', 6553 / 65536 ], [ '0x1.00008', 1 ],
+      [ '0x.00008', 0 ], [ '0.3', 0x4ccc / 65536 ], [ '0x0.ffff8', 65535 / 65536 ], [ '0.6', 0x9999 / 65536 ], [ '0b1.1', 1.5 ], [ '0.7', 0xb333 / 65536 ],
+      [ '0b1.01', 1.25 ], [ '1.6', 1 + 0x9999 / 65536 ], [ '0.99999', 65535 / 65536 ], [ '-0x8000', -32768 ], [ '0.999999', 65535 / 65536 ],
+      [ '-32768', -32768 ], [ '0.00001', 0 ], [ '-32769', 32767 ], [ '0.00002', 1 / 65536 ], [ '-0x7fff.ffff', -32768 + 1 / 65536 ], [ '0.0000076', 0 ],
+      [ '-0xffff', 1 ], [ '-1', -1 ], [ '-0.1', -6553 / 65536 ], [ '-0.999999', -65535 / 65536 ], [ '99999', -31073 ], [ '0B11', 3 ], [ '0x1.8', 1.5 ],
+      [ '(3)', 3 ], [ '((3))', 3 ], [ '-(3)', -3 ], [ '(-3)', -3 ],
+    ];
+    assert.deepStrictEqual(table.map(([ literal ]) => [ literal, read(`sfx(${literal})`).calls[0].args[0].value ]), table);
+  });
+
+  it('gives each argument its range without its outer parentheses, and a value only to a literal number', () => {
+    const code = 'spr(n, (3), -(4), - -5, "6", {7}, 1+2) sfx"6" sfx{7}';
+    assert.deepStrictEqual(read(code).calls.map(call => call.args.map(arg => [ code.slice(arg.range.start.character, arg.range.end.character), arg.value ])), [
+      [[ 'n', undefined ], [ '3', 3 ], [ '-(4)', -4 ], [ '- -5', undefined ], [ '"6"', undefined ], [ '{7}', undefined ], [ '1+2', undefined ]],
+      [[ '"6"', undefined ]], [[ '{7}', undefined ]]]);
+  });
+
+  it('leaves out a call whose name is a local, a parameter or a loop variable there', () => {
+    assert.deepStrictEqual(marks('local spr=spr spr(1)\nfunction f(sfx) sfx(2) end\nfor music in all({}) do music(3) end\nfor map=1,2 do map(4) end\nmget(5)'), [ 'mget' ]);
+  });
+
+  it('marks a call uncertain where the code assigns or defines its name anywhere, before the call or after it, in any file', () => {
+    // m2 q1: the redefinition reaches earlier functions, other tabs and included files.
+    assert.deepStrictEqual(calls('spr(1) sfx(2)\nfunction early() spr(3) end\n#include a.lua\nfget(4)', { 'a.lua': 'function spr() end\n' }),
+      [ 'main_test_file 4:0 spr?(1)', 'main_test_file 4:7 sfx(2)', 'main_test_file 5:17 spr?(3)', 'main_test_file 7:0 fget(4)' ]);
+    assert.deepStrictEqual([ marks('music(1)\nmusic+=1'), marks('map(1)\nmap=nil'), marks('do local _ENV={} function mget() end end\nmget(1)') ],
+      [[ 'music?' ], [ 'map?' ], [ 'mget?' ]]);
+  });
+
+  it('marks sfx, music and map uncertain under a local _ENV and where the code refers to its global _ENV, and the other six never for _ENV', () => {
+    // m2 q1: spr, sspr, fget, fset, mget and mset are locals of the cart's main function.
+    assert.deepStrictEqual([
+      marks('do local _ENV={} sfx(1) music(2) map(3) spr(4) sspr(5) fget(6) fset(7) mget(8) mset(9) end'),
+      marks('function f(_ENV) sfx(1) spr(2) end'), marks('for _ENV in all({}) do map(1) mget(2) end'),
+      marks('sfx(1) spr(2)\nx=_ENV'), marks('_ENV.spr=nil\nspr(1) music(2)'),
+    ], [[ 'sfx?', 'music?', 'map?', 'spr', 'sspr', 'fget', 'fset', 'mget', 'mset' ], [ 'sfx?', 'spr' ], [ 'map?', 'mget' ], [ 'sfx?', 'spr' ], [ 'spr', 'music?' ]]);
+  });
+
+  it('gives the calls before the first syntax or lexical error in PICO-8\'s reading order, and where that error is', () => {
+    const lib = { 'a.lua': 'spr(2)\nx = = 1\nspr(3)' };
+    assert.deepStrictEqual([ calls('spr(1)\n#include a.lua\nspr(4)', lib), problems('spr(1)\n#include a.lua\nspr(4)', lib) ],
+      [[ 'main_test_file 4:0 spr(1)', 'a.lua 1:0 spr(2)' ], [ 'syntax-error a.lua 2:4 <expression> expected near \'=\'' ]]);
+    // An included file is read after the cart's lines above its #include line and before those below it.
+    assert.deepStrictEqual(calls('spr(1)\nx = = 1\n#include a.lua', { 'a.lua': 'spr(2)' }), [ 'main_test_file 4:0 spr(1)' ]);
+    assert.deepStrictEqual(calls('spr(1)\n#include a.lua\nx = = 1\nspr(3)', { 'a.lua': 'spr(2)' }), [ 'main_test_file 4:0 spr(1)', 'a.lua 1:0 spr(2)' ]);
+    // A call that holds the error was not read whole.
+    assert.deepStrictEqual(marks('sfx(1) spr(0x1p4) music(2)'), [ 'sfx' ]);
+  });
+
+  it('does not stop at a limit, a goto or label error, a return in the cart or an #include it cannot read', () => {
+    const big = `x={${Array.from({ length: 9000 }, (_, k) => k).join(',')}}\n`;
+    for (const code of [ big + 'spr(1)', 'goto nowhere\nspr(1)', 'spr(1)\nreturn', '#include nope.lua\nspr(1)' ]) {
+      assert.deepStrictEqual(marks(code), [ 'spr' ], code.slice(0, 20));
+    }
+    assert.deepStrictEqual([ problems(big + 'spr(1)'), problems('goto nowhere\nspr(1)'), problems('spr(1)\nreturn') ], [[], [], []]);
+  });
+
+  it('does not stop at too many local variables or upvalues, a break outside a loop or a label defined twice', () => {
+    const names = (from: number, n: number) => Array.from({ length: n }, (_, k) => 'u' + (from + k));
+    const upvalues = [ 0, 100, 200 ].map(from => `function o${from}()\nlocal ${names(from, 100).join(',')}\n`).join('')
+      + `function inner()\nreturn ${names(0, 256).join('+')}\nend\nend\nend\nend\n`;
+    for (const [ code, error ] of [[ `local ${names(0, 142).join(',')}\n`, 'too many local variables' ], [ upvalues, 'too many upvalues' ],
+      [ 'break\n', 'no loop to break' ], [ '::a::\n::a::\n', 'label \'a\' already defined' ]]) {
+      assert.ok(analyzeCode(HEAD + code + 'spr(1)').chunk.errors.some(({ message }) => message.startsWith(error)), error);
+      assert.deepStrictEqual([ marks(code + 'spr(1)'), problems(code + 'spr(1)') ], [[ 'spr' ], []], error);
+    }
+  });
+
+  it('cuts a call by where it is read to its end, and gives no value to a minus and its number on either side of an #include line', () => {
+    // The call runs from the included file into the cart, past the malformed number there.
+    assert.deepStrictEqual([ calls('#include a.lua\n1..2)', { 'a.lua': 'spr(1,' }), calls('sfx(1) spr(1..2) music(2)') ],
+      [[], [ 'main_test_file 4:0 sfx(1)' ]]);
+    assert.deepStrictEqual([ calls('spr(-\n#include a.lua\n3)', { 'a.lua': '' }), calls('spr(-\n#include nope.lua\n3)'), calls('spr(-\n3)') ],
+      [[ 'main_test_file 4:0 spr(_)' ], [ 'main_test_file 4:0 spr(_)' ], [ 'main_test_file 4:0 spr(-3)' ]]);
+  });
+
+  it('lists each #include whose file it does not paste in, and goes on with the rest', () => {
+    const code = 'spr(1)\n#include nope.lua\n#include x.p8:3\nspr(2)';
+    assert.deepStrictEqual([ marks(code, { 'x.p8': HEAD + 'sfx(9)' }), problems(code, { 'x.p8': HEAD + 'sfx(9)' }) ], [[ 'spr', 'spr' ],
+      [ 'missing-include main_test_file 5:0 nope.lua', 'missing-include main_test_file 6:0 x.p8:3' ]]);
+  });
+
+  it('lists the calls in reading order, and a call of a file pasted in twice once, certain only where every reading is', () => {
+    assert.deepStrictEqual(calls('spr(1)\n#include a.lua\nspr(3)', { 'a.lua': 'spr(2)' }),
+      [ 'main_test_file 4:0 spr(1)', 'a.lua 1:0 spr(2)', 'main_test_file 6:0 spr(3)' ]);
+    assert.deepStrictEqual(calls('#include a.lua\ndo local _ENV={}\n#include a.lua\nend', { 'a.lua': 'sfx(1) spr(2)\n' }), [ 'a.lua 1:0 sfx?(1)', 'a.lua 1:7 spr(2)' ]);
+  });
+
+  it('lists the cart, then each file it pastes in, once, in reading order', () => {
+    assert.deepStrictEqual(read('#include b.lua\n#include a.lua\n#include b.lua\n#include nope.lua\n#include x.p8:3', { 'a.lua': '', 'b.lua': '', 'x.p8': HEAD })
+      .files.map(name), [ 'main_test_file', 'b.lua', 'a.lua' ]);
+  });
+});

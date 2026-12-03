@@ -80,6 +80,18 @@ export function includedName(written: string): { filename: string, name: string,
   return { filename, name: colon < 0 ? filename : filename.slice(0, colon), tab: colon < 0 ? undefined : filename.slice(colon + 1) };
 }
 
+// The order in which PICO-8 reads the places of a cart's code. It pastes a file's text in place of its #include line, so
+// a place in the file comes after the # of that line and before the rest of the cart (m2 q4). The places in a file carry
+// the ResolvedFile of its Include, one for each time it is pasted in; those in the cart carry none of these.
+export function readingOrder(includes: Include[]): (a: CodeLocation, b: CodeLocation) => number {
+  const hashes = new Map(includes.map(({ stmt, resolvedFile }) => [ resolvedFile, stmt.loc!.start.index ]));
+  const inCart = (at: CodeLocation) => {
+    const hash = hashes.get(at.filename);
+    return hash === undefined ? at.index : hash + 0.5;
+  };
+  return (a, b) => inCart(a) - inCart(b) || a.index - b.index;
+}
+
 export type ParserOptions = {
   includeFileResolver?: FileResolver,
 };
@@ -131,6 +143,9 @@ export default class Parser {
   // pasting in its #include files, 2 counting its tokens (sortErrors).
   private readonly stages = new Map<errors.ParseError, number>();
 
+  // The errors of the parse, besides those of a stage, that leave the syntax tree as the code is (Chunk.stopsReading).
+  private readonly readOn = new Set<errors.ParseError>();
+
   // The error of a goto, a label or a break, kept apart from the others until the end: only one, the first that Lua
   // finds, and only when Lua finds no other error before it (stoppedBefore).
   private gotoErrors: errors.ParseError[] = [];
@@ -140,6 +155,8 @@ export default class Parser {
   private includedComments: Comment_[] = [];
 
   private unresolvedIncludes: ResolvedFile[] = [];
+
+  private readonly notPasted: IncludeStatement[] = [];
 
   private includeParses = 0;
   private reportedTooManyIncludeParses = false;
@@ -283,7 +300,7 @@ export default class Parser {
       // (4.goto.end-of-chunk-local).
       const last = lastCodeStatement(body.body);
       if (last?.type === 'ReturnStatement') {
-        this.errors.push(errors.createErr(last.loc!, errMessages.returnInCart));
+        this.errors.push(this.readingOn(errors.createErr(last.loc!, errMessages.returnInCart)));
       }
       flowContext.raiseDeferredErrors(this.token);
     }
@@ -298,7 +315,7 @@ export default class Parser {
       this.takeComments(lexer);
     }
     for (const error of this.gotoErrors) {
-      this.errors.push(error);
+      this.errors.push(this.readingOn(error));
     }
     // PICO-8 checks these before Lua reads the code. They are made after the parse, where stoppedBefore does not see them,
     // and sortErrors puts them first.
@@ -320,6 +337,14 @@ export default class Parser {
     chunk.comments = this.lexer.comments;
     chunk.includedComments = this.includedComments;
     chunk.unresolvedIncludes = this.unresolvedIncludes;
+    chunk.notPasted = this.notPasted;
+    const order = readingOrder(this.includes);
+    for (const error of this.errors) {
+      if (!this.stages.has(error) && !this.readOn.has(error)
+        && (!chunk.stopsReading || order(error.bounds.start, chunk.stopsReading.bounds.start) < 0)) {
+        chunk.stopsReading = error;
+      }
+    }
 
     // The outline, folding and the analysis take a node that runs from one file into another to end where its first
     // file stops being read: at the #include line of the file it runs into, or at the end of the pasted file it starts
@@ -442,7 +467,9 @@ export default class Parser {
     const resolvedInclude = resolveIncludeFile(this.mainFile, name, this.includeFileResolver);
     statement.resolvedFile = resolvedInclude;
     const pasted = this.codeToPaste(statement, written, name, resolvedInclude, tab);
-    if (pasted !== undefined) {
+    if (pasted === undefined) {
+      this.notPasted.push(statement);
+    } else {
       const lexer = new Lexer(pasted.code, resolvedInclude);
       lexer.pasted = true;
       this.lexerStack.push(lexer);
@@ -533,6 +560,11 @@ export default class Parser {
 
   private staged(error: errors.ParseError, stage: number): errors.ParseError {
     this.stages.set(error, stage);
+    return error;
+  }
+
+  private readingOn(error: errors.ParseError): errors.ParseError {
+    this.readOn.add(error);
     return error;
   }
 
@@ -1471,7 +1503,8 @@ export default class Parser {
   private checkVariables(flowContext: FlowContext, declared: number, at = this.previousToken): void {
     if (!flowContext.reportedTooManyVariables && flowContext.activeVariables() + declared > MAX_VARIABLES) {
       flowContext.reportedTooManyVariables = true;
-      this.errors.push(errors.createErrForToken(at, errMessages.tooManyVariables, MAX_VARIABLES, functionNamed(flowContext, at), tokenText(this.token)));
+      this.errors.push(this.readingOn(errors.createErrForToken(at, errMessages.tooManyVariables, MAX_VARIABLES, functionNamed(flowContext, at),
+        tokenText(this.token))));
     }
   }
 
@@ -1507,8 +1540,8 @@ export default class Parser {
         context.reportedTooManyUpvalues = true;
         if (!reported) {
           reported = true;
-          this.errors.push(errors.createErrForToken(this.previousToken, errMessages.tooManyUpvalues, MAX_UPVALUES, functionNamed(context, this.previousToken),
-            tokenText(this.token)));
+          this.errors.push(this.readingOn(errors.createErrForToken(this.previousToken, errMessages.tooManyUpvalues, MAX_UPVALUES,
+            functionNamed(context, this.previousToken), tokenText(this.token))));
         }
       }
     }
