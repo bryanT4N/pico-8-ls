@@ -300,7 +300,8 @@ export default class Parser {
     for (const error of this.gotoErrors) {
       this.errors.push(error);
     }
-    // PICO-8 checks these before Lua reads the code, so they come after the errors that stoppedBefore looks at.
+    // PICO-8 checks these before Lua reads the code. They are made after the parse, where stoppedBefore does not see them,
+    // and sortErrors puts them first.
     if (this.code.cart) {
       this.checkCharacters();
       this.checkTokens();
