@@ -149,10 +149,15 @@ class Session {
     await (scans > 0 ? this.scanned(scans) : this.quiet());
   }
 
-  async addFolder(folder: string): Promise<void> {
+  // Without waiting for its scan.
+  sendAddFolder(folder: string): void {
     const added = { uri: pathToFileURL(folder), name: path.basename(folder) };
     this.folders.push(added);
     this.connection.sendNotification('workspace/didChangeWorkspaceFolders', { event: { added: [ added ], removed: [] } });
+  }
+
+  async addFolder(folder: string): Promise<void> {
+    this.sendAddFolder(folder);
     await this.scanned(1);
   }
 
@@ -680,6 +685,25 @@ describe('a workspace past the budget', function () {
         await session.begin();
         const [ carts, code ] = await Promise.all([ session.cartsIncluding(path.join(dir, 'lib', 'util.lua')), session.cartCode(path.join(dir, 'y.p8')) ]);
         deepStrictEqual([ carts.map(relative(dir)), shown(code, dir)[2] ], [[ 'b/z.p8', 'y.p8' ], 'file lib/util.lua null [b/z.p8 y.p8]' ]);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('answers a request sent while a workspace folder added later is scanned once that scan ends', async () => {
+      // The carts of b make its scan take a while; two of its folders hold a cart that includes lib/lib.lua.
+      const files: Files = { 'a/top.p8': CART + 'spr(1)\n', 'b/game/zz.p8': CART + '#include ../lib/lib.lua\n',
+        'b/demo/yy.p8': CART + '#include ../lib/lib.lua\n', 'b/lib/lib.lua': 'sfx(1)\n' };
+      for (let k = 0; k < 400; k++) {
+        files[`b/c${k}.p8`] = CART + `-- ${'x'.repeat(2000)}\nspr(${k})\n`;
+      }
+      const dir = workspace(files);
+      const session = new Session([ path.join(dir, 'a') ]);
+      try {
+        await session.start();
+        session.sendAddFolder(path.join(dir, 'b'));
+        deepStrictEqual((await session.cartsIncluding(path.join(dir, 'b', 'lib', 'lib.lua'))).map(relative(dir)), [ 'b/demo/yy.p8', 'b/game/zz.p8' ]);
       } finally {
         session.stop();
         fs.rmSync(dir, { recursive: true, force: true });

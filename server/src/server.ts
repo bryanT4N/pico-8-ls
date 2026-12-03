@@ -272,7 +272,7 @@ function scanWorkspace() {
     workspaceRoots = (workspaceFolders ?? []).map(wf => url.fileURLToPath(wf.uri));
     const roots = [ ...workspaceRoots ];
     void fetchExcludes();
-    scansRunning++;
+    startScan();
     let read: string[] = [];
     try {
       read = (await Promise.all(roots.map(root => listAndRead(root, false).catch(e => {
@@ -305,9 +305,22 @@ let excludesHide = false;
 let scansRunning = 0;
 let scansTookFiles = false;
 let rescanWanted: 'drop' | 'list' | undefined;
+// Resolves when the scans running end, for the requests that wait for them. A scan that starts while none runs makes
+// a new one.
+let scansEnd = Promise.resolve();
+let endScans!: () => void;
+
+function startScan(): void {
+  if (scansRunning === 0) {
+    scansEnd = new Promise(resolve => {
+      endScans = resolve;
+    });
+  }
+  scansRunning++;
+}
 
 async function scanFolder(folderPath: string, onlyNew = false, alsoPublish: string[] = []): Promise<void> {
-  scansRunning++;
+  startScan();
   let read: string[] = [];
   try {
     read = await listAndRead(folderPath, onlyNew);
@@ -347,6 +360,9 @@ function endScan(read: string[], alsoPublish: string[], folders: number): void {
       notifyMembershipChanged();
     }
     scansRunning--;
+    if (scansRunning === 0) {
+      endScans();
+    }
     if (rescanWanted !== undefined && scansRunning === 0) {
       rescan();
     }
@@ -772,22 +788,27 @@ function parseAndAnalyse(uri: string): { chunk: Chunk, analysis: Analysis } | st
   }
 }
 
-// Both requests wait for the first scan to end, cartCode too, as the carts of each file of a cart's code come from the
-// #include lines that the scans note. A request that fails, once its error is logged, tells the extension that asked to
-// do without PICO-8-LS, where an empty answer would tell it that the cart has no calls or that no cart includes the file.
-function afterFirstScan<R>(what: string, answer: (uri: string) => R): (params: { uri: string }) => Promise<R> {
+// Both requests, cartCode too, wait for the first scan to end and then for every scan that runs, such as that of a
+// workspace folder added later, as the carts of each file of a cart's code come from the #include lines that the scans
+// note. A request that fails, once its error is logged, tells the extension that asked to do without PICO-8-LS, where an
+// empty answer would tell it that the cart has no calls or that no cart includes the file.
+function afterScans<R>(what: string, answer: (uri: string) => R): (params: { uri: string }) => Promise<R> {
   const answerGuarded = guarded<{ uri: string }, R>(what, () => {
     throw new Error(`Failed to ${what}`);
   }, params => answer(params.uri));
   return async params => {
     await firstScan;
+    // The end of a scan can start another, as the rescan after a change of files.exclude does.
+    while (scansRunning > 0) {
+      await scansEnd;
+    }
     return answerGuarded(params);
   };
 }
 
-connection.onRequest('pico-8-ls/cartCode', afterFirstScan('give the code of a cart', cartCode));
+connection.onRequest('pico-8-ls/cartCode', afterScans('give the code of a cart', cartCode));
 
-connection.onRequest('pico-8-ls/cartsIncluding', afterFirstScan('give the carts that include a file', cartsIncluding));
+connection.onRequest('pico-8-ls/cartsIncluding', afterScans('give the carts that include a file', cartsIncluding));
 
 function offsetOf(params: TextDocumentPositionParams): number | undefined {
   return documents.get(params.textDocument.uri)?.offsetAt(params.position);

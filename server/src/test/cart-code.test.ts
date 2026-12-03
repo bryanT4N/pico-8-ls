@@ -155,13 +155,13 @@ describe('the calls of a cart\'s code', () => {
 describe('the interface the client exports', () => {
   const source = (file: string) => fs.readFileSync(path.join(__dirname, '../../..', file), 'utf8').replace(/\r\n/g, '\n');
 
-  it('repeats the server\'s wire types, comments included, and sends the two requests the server answers after its first scan', () => {
+  it('repeats the server\'s wire types, comments included, and sends the two requests the server answers after its scans', () => {
     const wireTypes = (text: string) => /^export type CallName [\s\S]*?^export interface CartCode .*$/m.exec(text)?.[0];
     const client = source('client/src/api.ts');
     assert.ok(wireTypes(client));
     assert.strictEqual(wireTypes(client), wireTypes(source('server/src/cart-code.ts')));
     const sent = client.match(/(?<=request<[^>]*>\(')[^']+/g);
     assert.strictEqual(sent?.length, 2);
-    assert.deepStrictEqual(sent, source('server/src/server.ts').match(/(?<=connection\.onRequest\(')[^']+(?=', afterFirstScan\()/g));
+    assert.deepStrictEqual(sent, source('server/src/server.ts').match(/(?<=connection\.onRequest\(')[^']+(?=', afterScans\()/g));
   });
 });
