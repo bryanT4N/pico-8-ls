@@ -2,6 +2,20 @@
 
 This file lists the main changes in each version of PICO-8 Lua Language Server (PICO-8-LS), in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions 0.1.0 to 0.7.1 were built locally and not published. Version 0.8.0 is the first version published to the Visual Studio Marketplace. Version 0.1.0 starts from PICO-8 LS 0.8.0, whose history is in the [PICO-8 LS changelog](https://github.com/japhib/pico8-ls/blob/master/CHANGELOG.md).
 
+## 0.8.2
+
+### Added
+
+- An interface for other extensions, such as PICO-8 Toolbox. Through it they can ask for the calls of `sfx`, `music`, `spr`, `sspr`, `fget`, `fset`, `mget`, `mset` and `map` in a cart's code, with the values of their literal numbers, and for the carts that include a file.
+- The README says that general Lua extensions, such as Lua (sumneko.lua) and EmmyLua, report PICO-8's additions to Lua as errors in `.lua` files, and that they should be disabled for PICO-8 workspaces.
+
+### Fixed
+
+- An `#include` line after a `--[[` that the code does not close is read, and the tokens on the lines after such a `--[[` are counted, as in PICO-8 0.2.7.
+- A line that starts with `##end_p8` ends a cart's code, and nothing after it is read. `__change_mask__` starts a section, as `__gfx__` does. Neither gives a false error.
+- The errors that PICO-8 0.2.7 reports before it compiles the code come first, in the order in which it checks for them: a cart too long to load, then an `#include` it cannot paste in or too many characters, then too many tokens.
+- When a file has more problems than `pico-8-ls.maxNumberOfProblems` allows, the problems shown keep the errors that PICO-8 reports first.
+
 ## 0.8.1
 
 ### Added
