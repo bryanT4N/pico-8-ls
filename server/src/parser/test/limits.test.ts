@@ -8,6 +8,7 @@ const cartErrors = (code: string, files: Record<string, string> = {}) =>
 // x={1,...,8200} and printh("ok") are 8,206 tokens.
 const over = (line: string) => `x={${Array.from({ length: 8200 }, (_, k) => k + 1).join(',')}}\n${line}\nprinth("ok")`;
 const numbers = (n: number) => `x={${Array.from({ length: n }, (_, k) => k + 1).join(',')}}\nprinth("ok")`;
+const unplaced = (errors: string[]) => errors.map(error => error.replace(/^main\.p8 \d+:\d+ /, ''));
 // #include a.lua (a 65519-character comment), --x and printh("ok") are 65538 characters to PICO-8 with #include files.
 const charsWith = (line: string, files: Record<string, string>) =>
   cartErrors(`#include a.lua\n--x\n${line}printh("ok")\n`, { 'a.lua': `--${'a'.repeat(65516)}\n`, ...files });
@@ -34,6 +35,22 @@ describe('PICO-8 limits of a cart', () => {
     assert.deepStrictEqual(parse(numbers(9000)).errors, []);
   });
 
+  it('reports too many tokens before any error Lua finds, as PICO-8 does', () => {
+    // m2 q3: tok-syntax-error and tok-syntax-error-last; x = = 1 adds 4 tokens to the 9006.
+    for (const code of [ 'x = = 1\n' + numbers(9000), numbers(9000) + '\nx = = 1' ]) {
+      assert.deepStrictEqual(unplaced(cartErrors(code)).slice(0, 2), [ 'program too large: 9010 / 8192 tokens', '<expression> expected near \'=\'' ]);
+    }
+  });
+
+  it('reports a cart too long to load first, then an #include it cannot read, then too many tokens, then the rest, as PICO-8 does', () => {
+    // limits O1: loading, then #includes, then tokens, then compiling.
+    assert.deepStrictEqual(unplaced(cartErrors('x = = 1\n#include nope.lua\n' + numbers(9000))).slice(0, 3), [
+      'Can\'t #include "nope.lua" from main.p8: File does not exist', 'program too large: 9010 / 8192 tokens', '<expression> expected near \'=\'' ]);
+    assert.match(cartErrors('x = = 1\n#include nope.lua\n--' + 'a'.repeat(70000))[0], /the code is longer than PICO-8 loads: \d+ \/ 65536 characters$/);
+    // Both errors are on the # of the #include line, the cart's first token.
+    assert.match(cartErrors('#include nope.lua\nx = = 1\n--' + 'a'.repeat(70000))[0], /the code is longer than PICO-8 loads: \d+ \/ 65536 characters$/);
+  });
+
   it('counts the tokens of the files the #include lines paste in, in their place, but not the lines', () => {
     assert.deepStrictEqual(cartErrors(over('#include inc.lua'), { 'inc.lua': 'a=1\n' }), [ 'main.p8 4:39841 program too large: 8209 / 8192 tokens' ]);
     assert.deepStrictEqual(cartErrors('a=\n#include v.lua\nb=-1', { 'v.lua': '-1\n' + numbers(8184) }), [ 'v.lua 3:7 program too large: 8196 / 8192 tokens' ]);
@@ -42,8 +59,8 @@ describe('PICO-8 limits of a cart', () => {
 
   it('reports too many tokens besides the errors Lua finds, each at its place', () => {
     assert.deepStrictEqual(cartErrors('x = = 1\n' + numbers(8183)), [
-      'main.p8 4:4 <expression> expected near \'=\'',
       'main.p8 6:7 program too large: 8193 / 8192 tokens',
+      'main.p8 4:4 <expression> expected near \'=\'',
     ]);
   });
 

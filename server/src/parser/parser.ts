@@ -127,6 +127,10 @@ export default class Parser {
   // Keep track of all errors that occurred while parsing.
   errors: errors.ParseError[] = [];
 
+  // The errors PICO-8 reports before Lua reads the code, each with the stage it checks them at: 0 loading the cart, 1
+  // pasting in its #include files, 2 counting its tokens (sortErrors).
+  private readonly stages = new Map<errors.ParseError, number>();
+
   // The error of a goto, a label or a break, kept apart from the others until the end: only one, the first that Lua
   // finds, and only when Lua finds no other error before it (stoppedBefore).
   private gotoErrors: errors.ParseError[] = [];
@@ -305,7 +309,7 @@ export default class Parser {
       // path has .lua in it as Lua (5.load.*).
       const start = { index: 0, line: 1, column: 0, filename: this.mainFile };
       const firstLineEnd = /[\r\n]|$/.exec(this.code.text)!.index;
-      this.errors.unshift(errors.createErr({ start, end: { ...start, index: firstLineEnd, column: firstLineEnd } }, errMessages.notACart));
+      this.errors.push(this.staged(errors.createErr({ start, end: { ...start, index: firstLineEnd, column: firstLineEnd } }, errMessages.notACart), 0));
     }
     this.sortErrors();
 
@@ -526,11 +530,22 @@ export default class Parser {
     return [ ...this.pasted.values() ].some(({ lexer, line }) => line.start.index < mainReadTo && lexer.errors.length > 0);
   }
 
+  private staged(error: errors.ParseError, stage: number): errors.ParseError {
+    this.stages.set(error, stage);
+    return error;
+  }
+
   sortErrors() {
     const mainPath = this.mainFile.path;
+    // PICO-8 loads a cart, pastes in its #include files and counts its tokens before Lua reads the code, and stops at the
+    // first of these that fails: their errors come first, by stage, then those Lua finds (limits O1, m2 q3).
+    const stage = (error: errors.ParseError) => this.stages.get(error) ?? 3;
     // The sort is stable, so errors at the same position keep the order they
     // were found in.
     this.errors.sort((a, b) => {
+      if (stage(a) !== stage(b)) {
+        return stage(a) - stage(b);
+      }
       const aPath = a.bounds.start.filename.path;
       const bPath = b.bounds.start.filename.path;
       if (aPath !== bPath) {
@@ -631,7 +646,7 @@ export default class Parser {
     if (this.includeParses >= MAX_INCLUDE_PARSES) {
       if (!this.reportedTooManyIncludeParses) {
         this.reportedTooManyIncludeParses = true;
-        this.errors.push(new errors.ParseError(`too many #includes (limit is ${MAX_INCLUDE_PARSES})`, statement.loc!));
+        this.errors.push(this.staged(new errors.ParseError(`too many #includes (limit is ${MAX_INCLUDE_PARSES})`, statement.loc!), 1));
       }
       return undefined;
     }
@@ -1247,7 +1262,7 @@ export default class Parser {
   }
 
   getIncludeStatementError(statement: IncludeStatement, written: string, errorMessage: string) {
-    return new errors.ParseError(`Can't #include "${pico8Text(written)}" from ${path.basename(this.mainFile.path)}: ${errorMessage}`, statement.loc!);
+    return this.staged(new errors.ParseError(`Can't #include "${pico8Text(written)}" from ${path.basename(this.mainFile.path)}: ${errorMessage}`, statement.loc!), 1);
   }
 
   // ### Non-statements
@@ -1537,7 +1552,7 @@ export default class Parser {
     // more when the code ends without one (5.chars.gfx, 5.chars.cr-end-*, 5.chars.no-final-newline).
     const loaded = own + (end !== undefined || lostLineBreak ? 1 : main.endsWith('\n') ? 0 : 2);
     if (loaded > MAX_CHARACTERS) {
-      this.errors.push(errors.createErrForToken(first, errMessages.codeTooLong, loaded, MAX_CHARACTERS));
+      this.errors.push(this.staged(errors.createErrForToken(first, errMessages.codeTooLong, loaded, MAX_CHARACTERS), 0));
       return;
     }
     const includeLines = this.lexer.includeLines;
@@ -1569,7 +1584,7 @@ export default class Parser {
       characters += file - characterCount(main.slice(lineStart, lineEnd(main, hash)))! + (lineStart === lastLine ? 1 : 0);
     }
     if (characters > MAX_CHARACTERS) {
-      this.errors.push(errors.createErrForToken(first, errMessages.programTooLong, characters, MAX_CHARACTERS));
+      this.errors.push(this.staged(errors.createErrForToken(first, errMessages.programTooLong, characters, MAX_CHARACTERS), 1));
     }
   }
 
@@ -1598,7 +1613,7 @@ export default class Parser {
       }
       const { at, lexer, from: offset, length } = parts[k];
       const bounds = { start: lexer.locationAt(offset + over.start - at, false), end: lexer.locationAt(offset + Math.min(over.end - at, length), true) };
-      this.errors.push(errors.createErr(bounds, errMessages.programTooLarge, count, MAX_TOKENS));
+      this.errors.push(this.staged(errors.createErr(bounds, errMessages.programTooLarge, count, MAX_TOKENS), 2));
     }
   }
 

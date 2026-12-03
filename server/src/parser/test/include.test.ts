@@ -184,7 +184,7 @@ describe('#include', function () {
     ], 'aprinth(' ]);
     assert.deepStrictEqual(read('s="a\\z\n[["\n#include nope.lua\nprinth("ok")', {}), [[ 'main_test_file 3:0 unexpected symbol \'#\' near \'include\'' ], 'a[[' ]);
     assert.deepStrictEqual(read('s="a\\z\n#include nope.lua"\nprinth(s)', {})[0], [
-      'main_test_file 1:2 unfinished string near \'"aprinth(s)\'', 'main_test_file 2:0 Can\'t #include "nope.lua"" from main_test_file: File does not exist',
+      'main_test_file 2:0 Can\'t #include "nope.lua"" from main_test_file: File does not exist', 'main_test_file 1:2 unfinished string near \'"aprinth(s)\'',
     ]);
     assert.deepStrictEqual(read('s="a\\\n#include nope.lua\\\n"\nprinth(s)', {}), [[], 'a\n#include nope.lua\n' ]);
     // An editor shows the CR of an LF and a CR as a line of its own.
@@ -194,7 +194,7 @@ describe('#include', function () {
     }
     // A lone CR is dropped from a file that is not a cart, so the \ is before the [.
     assert.deepStrictEqual(read('s="a\\\r[["\n#include nope.lua', {}), [[
-      'main_test_file 1:2 invalid escape sequence near \'\\[\'', 'main_test_file 3:0 Can\'t #include "nope.lua" from main_test_file: File does not exist',
+      'main_test_file 3:0 Can\'t #include "nope.lua" from main_test_file: File does not exist', 'main_test_file 1:2 invalid escape sequence near \'\\[\'',
     ], 'a[[' ]);
     assert.deepStrictEqual(read('#include a.lua\nb"\nprinth(s)', { 'a.lua': 's="a\\z\n' }), [[], 'ab' ]);
     assert.deepStrictEqual(read('#include a.lua\n#include b.lua\nprinth(s)', { 'a.lua': 's="a\\z\n', 'b.lua': '  c"' }), [[], 'ac' ]);
