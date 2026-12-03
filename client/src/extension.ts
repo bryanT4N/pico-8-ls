@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { ExtensionContext, languages, workspace } from 'vscode';
 import { CloseAction, ErrorAction, ErrorHandler, LanguageClient, LanguageClientOptions, Message, ServerOptions, State, TransportKind } from 'vscode-languageclient/node';
+import { Pico8LsApi, pico8LsApi } from './api';
 import { DiagnosticsFilter, diagnosticsFilter, keptLanguages, switchLuaDocuments } from './lua-documents';
 
 let defaultErrorHandler: ErrorHandler | undefined;
@@ -10,7 +11,7 @@ const picoDocuments = [
   { scheme: 'file', language: 'pico-8-lua' },
 ];
 
-export function activate(context: ExtensionContext): void {
+export function activate(context: ExtensionContext): Pico8LsApi {
   const kept = keptLanguages(context);
   const filter = diagnosticsFilter(kept);
   const client = new LanguageClient(
@@ -38,6 +39,8 @@ export function activate(context: ExtensionContext): void {
   context.subscriptions.push(disposable);
 
   switchLuaDocuments(context, client, kept, filter);
+
+  return pico8LsApi(client);
 }
 
 // VS Code caches the outline by document version and list of document symbol providers, and LSP 3.16 has no request
