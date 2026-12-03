@@ -51,6 +51,15 @@ describe('PICO-8 limits of a cart', () => {
     assert.match(cartErrors('#include nope.lua\nx = = 1\n--' + 'a'.repeat(70000))[0], /the code is longer than PICO-8 loads: \d+ \/ 65536 characters$/);
   });
 
+  it('reports too many #includes and code longer than PICO-8 runs with its #include files before any error Lua finds, as PICO-8 does', () => {
+    // limits O1: the #include lines and the count with #include files come before compiling.
+    assert.deepStrictEqual(cartErrors('x = = 1\n' + '#include a.lua\n'.repeat(257), { 'a.lua': 'y=1\n' }),
+      [ 'main.p8 261:0 too many #includes (limit is 256)', 'main.p8 4:4 <expression> expected near \'=\'' ]);
+    // The count is on the cart's first token, here the error Lua finds.
+    assert.deepStrictEqual(cartErrors('= 1\n#include a.lua\n--x\nprinth("ok")\n', { 'a.lua': `--${'a'.repeat(65516)}\n` }),
+      [ 'main.p8 4:0 program exceeds char limit: 65542 / 65536 chars', 'main.p8 4:0 unexpected symbol \'=\' near \'1\'' ]);
+  });
+
   it('counts the tokens of the files the #include lines paste in, in their place, but not the lines', () => {
     assert.deepStrictEqual(cartErrors(over('#include inc.lua'), { 'inc.lua': 'a=1\n' }), [ 'main.p8 4:39841 program too large: 8209 / 8192 tokens' ]);
     assert.deepStrictEqual(cartErrors('a=\n#include v.lua\nb=-1', { 'v.lua': '-1\n' + numbers(8184) }), [ 'v.lua 3:7 program too large: 8196 / 8192 tokens' ]);
