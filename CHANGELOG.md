@@ -2,6 +2,20 @@
 
 This file lists the main changes in each version of PICO-8 Lua Language Server (PICO-8-LS), in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions 0.1.0 to 0.7.1 were built locally and not published. Version 0.8.0 is the first version published to the Visual Studio Marketplace. Version 0.1.0 starts from PICO-8 LS 0.8.0, whose history is in the [PICO-8 LS changelog](https://github.com/japhib/pico8-ls/blob/master/CHANGELOG.md).
 
+## 0.8.2
+
+### Added
+
+- An interface for other extensions, such as PICO-8 Toolbox. Through it they can ask for the calls of `sfx`, `music`, `spr`, `sspr`, `fget`, `fset`, `mget`, `mset` and `map` in a cart's code, with the values of their literal numbers, and for the carts that include a file.
+- The README says that general Lua extensions, such as Lua (sumneko.lua) and EmmyLua, report PICO-8's additions to Lua as errors in `.lua` files, and that they should be disabled for PICO-8 workspaces.
+
+### Fixed
+
+- An `#include` line after a `--[[` that the cart does not close is read, as in PICO-8 0.2.7, so a file it includes can close the comment. Such a cart gets no false `unfinished long comment`, and the code after the `]]` is read. The tokens on the lines after a `--[[` that nothing closes are counted, as PICO-8 counts them.
+- A line that starts with `##end_p8` ends a cart's code, as in PICO-8 0.2.7. Nothing after it is read or highlighted as code, and the rest of the file folds as one region. A line that starts with `__change_mask__` starts a section, as `__gfx__` does. Neither gives a false error.
+- Highlighting starts a section at every line that PICO-8 takes as one, such as a line that starts with `__change_mask__` or `__meta:`. A section other than `__lua__` does so even after a string or comment that the code leaves open. A line such as `__foo__`, which PICO-8 reads as code, is highlighted as code.
+- When a file has more problems than `pico-8-ls.maxNumberOfProblems`, PICO-8-LS keeps first the errors that PICO-8 0.2.7 checks for before it compiles the code, in the order in which it checks for them: a `.p8` file that is not a cart, code longer than PICO-8 loads, an `#include` file that cannot be pasted in or code longer than PICO-8 runs with those files, then too many tokens.
+
 ## 0.8.1
 
 ### Added

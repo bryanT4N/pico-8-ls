@@ -4,7 +4,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as url from 'url';
-import { createMessageConnection, IPCMessageReader, IPCMessageWriter, MessageConnection } from 'vscode-jsonrpc/node';
+import { createMessageConnection, ErrorCodes, IPCMessageReader, IPCMessageWriter, MessageConnection, ResponseError } from 'vscode-jsonrpc/node';
+import { CartCode } from '../cart-code';
+import { errMessages } from '../parser/errors';
 import { pathToFileURL } from '../parser/file-resolver';
 
 // The server as the editor runs it, over workspaces on the disk, within the budget and past it: a cart of a little
@@ -29,6 +31,8 @@ class Session {
   // Every publish, in order, and whether the file was open then.
   readonly log: Publish[] = [];
   readonly messages: string[] = [];
+  // What the server logs.
+  stderr = '';
   exclude: Record<string, unknown> = {};
   private readonly open = new Set<string>();
   // The didChangeCartFiles notifications.
@@ -42,7 +46,9 @@ class Session {
   constructor(folders: string[]) {
     this.child = cp.fork(path.join(__dirname, '..', 'server.js'), [ '--node-ipc', `--clientProcessId=${process.pid}` ], { silent: true, execArgv: [] });
     this.child.stdout?.resume();
-    this.child.stderr?.resume();
+    this.child.stderr?.on('data', (data: Buffer) => {
+      this.stderr += data.toString();
+    });
     this.connection = createMessageConnection(new IPCMessageReader(this.child), new IPCMessageWriter(this.child));
     this.folders = folders.map(folder => ({ uri: pathToFileURL(folder), name: path.basename(folder) }));
     const c = this.connection;
@@ -68,11 +74,16 @@ class Session {
     c.listen();
   }
 
-  // The files in openFirst open before the first scan ends, as the editor opens the ones it restores.
-  async start(openFirst: string[] = []): Promise<void> {
-    await this.connection.sendRequest('initialize', { processId: process.pid, rootUri: this.folders[0].uri, workspaceFolders: this.folders,
+  // Without waiting for the first scan.
+  async begin(): Promise<void> {
+    await this.connection.sendRequest('initialize', { processId: process.pid, rootUri: this.folders[0]?.uri ?? null, workspaceFolders: this.folders,
       capabilities: { workspace: { configuration: true, workspaceFolders: true, didChangeWatchedFiles: { dynamicRegistration: true } } } });
     this.connection.sendNotification('initialized', {});
+  }
+
+  // The files in openFirst open before the first scan ends, as the editor opens the ones it restores.
+  async start(openFirst: string[] = []): Promise<void> {
+    await this.begin();
     openFirst.forEach(file => this.sendOpen(file));
     await this.scanned(this.folders.length);
   }
@@ -138,10 +149,15 @@ class Session {
     await (scans > 0 ? this.scanned(scans) : this.quiet());
   }
 
-  async addFolder(folder: string): Promise<void> {
+  // Without waiting for its scan.
+  sendAddFolder(folder: string): void {
     const added = { uri: pathToFileURL(folder), name: path.basename(folder) };
     this.folders.push(added);
     this.connection.sendNotification('workspace/didChangeWorkspaceFolders', { event: { added: [ added ], removed: [] } });
+  }
+
+  async addFolder(folder: string): Promise<void> {
+    this.sendAddFolder(folder);
     await this.scanned(1);
   }
 
@@ -153,6 +169,30 @@ class Session {
     const hover = await this.connection.sendRequest<{ contents: { value: string } } | null>('textDocument/hover',
       { textDocument: { uri: pathToFileURL(file) }, position: { line, character } });
     return hover?.contents.value;
+  }
+
+  cartCode(file: string): Promise<CartCode> {
+    return this.cartCodeAt(pathToFileURL(file));
+  }
+
+  cartCodeAt(uri: string): Promise<CartCode> {
+    return this.connection.sendRequest<CartCode>('pico-8-ls/cartCode', { uri });
+  }
+
+  cartsIncluding(file: string): Promise<string[]> {
+    return this.connection.sendRequest<string[]>('pico-8-ls/cartsIncluding', { uri: pathToFileURL(file) });
+  }
+
+  request(method: string, params: unknown): Promise<unknown> {
+    return this.connection.sendRequest(method, params);
+  }
+
+  // The log comes through its own pipe, which can lag behind the answers.
+  async logged(text: string): Promise<boolean> {
+    for (let waited = 0; !this.stderr.includes(text) && waited < 5000; waited += 20) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    return this.stderr.includes(text);
   }
 
   stop(): void {
@@ -529,5 +569,193 @@ describe('a workspace past the budget', function () {
       session.stop();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('the requests for cart code', () => {
+    const relative = (dir: string) => (uri: string) => path.relative(dir, url.fileURLToPath(uri)).split(path.sep).join('/');
+    // A cart's code as lines: whether it is complete, each file with its version and carts, each problem, each call.
+    const shown = (code: CartCode, dir: string) => {
+      const r = relative(dir);
+      return [ `complete ${code.complete}`, ...code.files.map(file => `file ${r(file.uri)} ${file.version} [${file.carts.map(r).join(' ')}]`),
+        ...code.incomplete.map(item => item.kind === 'not-read' ? `not-read ${item.message}` : `${item.kind} ${r(item.file)} ${item.range.start.line + 1}`),
+        ...code.calls.map(call => `${r(call.file)} ${call.range.start.line + 1}:${call.range.start.character} ${call.name}${call.certain ? '' : '?'}`
+          + `(${call.args.map(arg => arg.value ?? '_').join(',')})`) ];
+    };
+
+    it('gives a cart\'s calls, with the version and the carts of each file, from the editor\'s text of an open file', async () => {
+      const answers: string[][] = [];
+      await bothWays({ 'g/main.p8': CART + 'spr(1)\n#include lib.lua\nsfx(2)\n', 'g/other.p8': CART + '#include lib.lua\n', 'g/lib.lua': 'music(3)\n' }, [ '.' ],
+        async (session, at) => {
+          await session.openFile(at('g/lib.lua'));
+          await session.change(at('g/lib.lua'), 'music(4)\nmap(0,32)\n');
+          answers.push(shown(await session.cartCode(at('g/main.p8')), at('.')));
+        });
+      const expected = [ 'complete true', 'file g/main.p8 null [g/main.p8]', 'file g/lib.lua 2 [g/main.p8 g/other.p8]',
+        'g/main.p8 4:0 spr(1)', 'g/lib.lua 1:0 music(4)', 'g/lib.lua 2:0 map(0,32)', 'g/main.p8 6:0 sfx(2)' ];
+      deepStrictEqual(answers, [ expected, expected ]);
+    });
+
+    it('takes the #include lines of an open file from the editor\'s text, not from the disk', async () => {
+      const answers: string[][] = [];
+      await bothWays({ 'g/main.p8': CART + '#include lib.lua\n', 'g/other.p8': CART + 'spr(1)\n', 'g/lib.lua': 'sfx(1)\n' }, [ '.' ],
+        async (session, at) => {
+          await session.openFile(at('g/main.p8'));
+          await session.change(at('g/main.p8'), CART + 'spr(2)\n');
+          await session.openFile(at('g/other.p8'));
+          await session.change(at('g/other.p8'), CART + '#include lib.lua\n');
+          answers.push((await session.cartsIncluding(at('g/lib.lua'))).map(relative(at('.'))));
+        });
+      deepStrictEqual(answers, [[ 'g/other.p8' ], [ 'g/other.p8' ]]);
+    });
+
+    it('leaves out an #include line that PICO-8 does not open or that comes past its 256th, whether the cart is closed or open', async () => {
+      // PICO-8 opens /lib.lua as nothing, though the cart's folder and the name would make g/lib.lua.
+      const dir = workspace({ 'g/a.p8': CART + '#include /lib.lua\n', 'g/b.p8': CART + '#include lib.lua\n',
+        'g/c.p8': CART + '#include x.lua\n'.repeat(256) + '#include lib.lua\n', 'g/x.lua': '', 'g/lib.lua': 'sfx(1)\n' });
+      const session = new Session([ dir ]);
+      const lib = path.join(dir, 'g', 'lib.lua');
+      const answer = async () => [ (await session.cartsIncluding(lib)).map(relative(dir)), shown(await session.cartCode(path.join(dir, 'g', 'b.p8')), dir)[2] ];
+      try {
+        await session.start();
+        const closed = await answer();
+        await session.openFile(path.join(dir, 'g', 'a.p8'));
+        await session.openFile(path.join(dir, 'g', 'c.p8'));
+        deepStrictEqual([ closed, await answer() ], [[[ 'g/b.p8' ], 'file g/lib.lua null [g/b.p8]' ], [[ 'g/b.p8' ], 'file g/lib.lua null [g/b.p8]' ]]);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('reads a cart outside the workspace on demand, lists it among the carts of the files it includes, and keeps none of its text', async () => {
+      const dir = workspace({ 'g/main.p8': CART + '#include lib.lua\n', 'g/lib.lua': 'sfx(1)\n', 'out/game.p8': CART + '#include ../g/lib.lua\nmusic(2)\n' });
+      const session = new Session([ path.join(dir, 'g') ]);
+      try {
+        await session.start();
+        const game = path.join(dir, 'out', 'game.p8');
+        deepStrictEqual(shown(await session.cartCode(game), dir), [ 'complete true', 'file out/game.p8 null [out/game.p8]',
+          'file g/lib.lua null [g/main.p8 out/game.p8]', 'g/lib.lua 1:0 sfx(1)', 'out/game.p8 5:0 music(2)' ]);
+        fs.writeFileSync(game, CART + 'music(6)\n');
+        deepStrictEqual(shown(await session.cartCode(game), dir).slice(2), [ 'out/game.p8 4:0 music(6)' ]);
+        deepStrictEqual(session.log.filter(entry => entry.uri === pathToFileURL(game)), []);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('reads a cart on demand with the editor\'s text and version of an open file it includes', async () => {
+      const dir = workspace({ 'g/main.p8': CART + '#include lib.lua\n', 'g/lib.lua': 'sfx(1)\n', 'out/game.p8': CART + '#include ../g/lib.lua\nmusic(2)\n' });
+      const session = new Session([ path.join(dir, 'g') ]);
+      try {
+        await session.start();
+        await session.openFile(path.join(dir, 'g', 'lib.lua'));
+        await session.change(path.join(dir, 'g', 'lib.lua'), 'sfx(7)\n');
+        deepStrictEqual(shown(await session.cartCode(path.join(dir, 'out', 'game.p8')), dir), [ 'complete true', 'file out/game.p8 null [out/game.p8]',
+          'file g/lib.lua 2 [g/main.p8 out/game.p8]', 'g/lib.lua 1:0 sfx(7)', 'out/game.p8 5:0 music(2)' ]);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('past the budget, reads a cart that no open file needs on demand, and keeps none of its text', async () => {
+      const dir = workspace({ 'g/main.p8': CART + 'spr(1)\n' }, 'big/huge.p8');
+      const session = new Session([ dir ]);
+      try {
+        await session.start();
+        eq(session.messages.length, 1);
+        const main = path.join(dir, 'g', 'main.p8');
+        deepStrictEqual(shown(await session.cartCode(main), dir).slice(2), [ 'g/main.p8 4:0 spr(1)' ]);
+        // No watcher event follows, so a text kept would be the old one.
+        fs.writeFileSync(main, CART + 'spr(5)\n');
+        deepStrictEqual(shown(await session.cartCode(main), dir).slice(2), [ 'g/main.p8 4:0 spr(5)' ]);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('answers a request sent before the first scan ends with every .p8 that includes the file, directly or through another file, by path', async () => {
+      // y.p8 at the top makes the .lua files of lib PICO-8 Lua, so the scan notes their #include lines.
+      const dir = workspace({ 'y.p8': CART + '#include lib/util.lua\n', 'b/z.p8': CART + '#include ../lib/mid.lua\n',
+        'lib/mid.lua': '#include util.lua\n', 'lib/util.lua': 'sfx(1)\n' });
+      const session = new Session([ dir ]);
+      try {
+        await session.begin();
+        const [ carts, code ] = await Promise.all([ session.cartsIncluding(path.join(dir, 'lib', 'util.lua')), session.cartCode(path.join(dir, 'y.p8')) ]);
+        deepStrictEqual([ carts.map(relative(dir)), shown(code, dir)[2] ], [[ 'b/z.p8', 'y.p8' ], 'file lib/util.lua null [b/z.p8 y.p8]' ]);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('answers a request sent while a workspace folder added later is scanned once that scan ends', async () => {
+      // The carts of b make its scan take a while; two of its folders hold a cart that includes lib/lib.lua.
+      const files: Files = { 'a/top.p8': CART + 'spr(1)\n', 'b/game/zz.p8': CART + '#include ../lib/lib.lua\n',
+        'b/demo/yy.p8': CART + '#include ../lib/lib.lua\n', 'b/lib/lib.lua': 'sfx(1)\n' };
+      for (let k = 0; k < 400; k++) {
+        files[`b/c${k}.p8`] = CART + `-- ${'x'.repeat(2000)}\nspr(${k})\n`;
+      }
+      const dir = workspace(files);
+      const session = new Session([ path.join(dir, 'a') ]);
+      try {
+        await session.start();
+        session.sendAddFolder(path.join(dir, 'b'));
+        deepStrictEqual((await session.cartsIncluding(path.join(dir, 'b', 'lib', 'lib.lua'))).map(relative(dir)), [ 'b/demo/yy.p8', 'b/game/zz.p8' ]);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('answers with no workspace folder from the open files', async () => {
+      const dir = workspace({ 'main.p8': CART + '#include lib.lua\n', 'lib.lua': 'spr(1)\n' });
+      const session = new Session([]);
+      try {
+        await session.start([ path.join(dir, 'main.p8') ]);
+        deepStrictEqual((await session.cartsIncluding(path.join(dir, 'lib.lua'))).map(relative(dir)), [ 'main.p8' ]);
+        deepStrictEqual(shown(await session.cartCode(path.join(dir, 'main.p8')), dir),
+          [ 'complete true', 'file main.p8 1 [main.p8]', 'file lib.lua null [main.p8]', 'lib.lua 1:0 spr(1)' ]);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('gives not-read for a cart it cannot read, with the reason', async () => {
+      const dir = workspace({ 'notes.p8': 'hello\n', 'lib.lua': 'spr(1)\n' });
+      const session = new Session([ dir ]);
+      try {
+        await session.start();
+        const codes = [ await session.cartCodeAt('untitled:x'), await session.cartCode(path.join(dir, 'lib.lua')),
+          await session.cartCode(path.join(dir, 'gone.p8')), await session.cartCode(path.join(dir, 'notes.p8')) ];
+        deepStrictEqual(codes.map(code => shown(code, dir)), [[ 'complete false', 'not-read not a file URI' ], [ 'complete false', 'not-read not a .p8 file' ],
+          [ 'complete false', 'not-read the file does not exist or cannot be read' ], [ 'complete false', `not-read ${errMessages.notACart}` ]]);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('fails a request whose answer throws, rather than give an answer, and logs the error', async () => {
+      const dir = workspace({ 'main.p8': CART + 'spr(1)\n' });
+      const session = new Session([ dir ]);
+      try {
+        await session.start();
+        // Without params, the answer throws as it reads the URI.
+        const failures = await Promise.all([ 'pico-8-ls/cartCode', 'pico-8-ls/cartsIncluding' ].map(method => session.request(method, null)
+          .then(answer => ({ answer }), (e: ResponseError<unknown>) => [ e.code, e.message ])));
+        deepStrictEqual(failures, [
+          [ ErrorCodes.InternalError, 'Request pico-8-ls/cartCode failed with message: Failed to give the code of a cart' ],
+          [ ErrorCodes.InternalError, 'Request pico-8-ls/cartsIncluding failed with message: Failed to give the carts that include a file' ]]);
+        deepStrictEqual([ await session.logged('Failed to give the code of a cart TypeError'), await session.logged('Failed to give the carts that include a file TypeError') ],
+          [ true, true ]);
+      } finally {
+        session.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });

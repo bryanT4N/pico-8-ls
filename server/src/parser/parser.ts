@@ -48,7 +48,7 @@ import { ASTNode, Bounds, boundsClone, CodeLocation } from './types';
 import Operators from './operators';
 
 // PICO-8 takes 256 #include lines in a cart and stops at the next one with "too many #includes" (3.includes-257).
-const MAX_INCLUDE_PARSES = 256;
+export const MAX_INCLUDE_PARSES = 256;
 
 // PICO-8's Lua, as Lua 5.2 (LUAI_MAXCCALLS), counts a level for each statement
 // and each subexpression, and rejects code nested more than 200 levels deep.
@@ -78,6 +78,26 @@ export function includedName(written: string): { filename: string, name: string,
   const filename = written.replace(/^[\0-\x20\x80-\uffff]+|[\0-\x20\x80-\uffff]+$/g, '');
   const colon = filename.indexOf(':');
   return { filename, name: colon < 0 ? filename : filename.slice(0, colon), tab: colon < 0 ? undefined : filename.slice(colon + 1) };
+}
+
+// Why PICO-8 does not open a name that an #include line gives, whatever is on the disk (si.line.name.leading-slash,
+// si.line.name.trailing-slash, si.line.name.char.e-acute); undefined for a name it opens.
+export function notOpened(name: string): string | undefined {
+  return name.startsWith('/') ? 'PICO-8 does not open a name that starts with / from the cart\'s folder'
+    : /[\\/]$/.test(name) ? 'PICO-8 does not open a name that ends with / or \\'
+      : /[^\0-\x7f]/.test(name) ? 'PICO-8 does not open a name with a character that is not ASCII' : undefined;
+}
+
+// The order in which PICO-8 reads the places of a cart's code. It pastes a file's text in place of its #include line, so
+// a place in the file comes after the # of that line and before the rest of the cart (m2 q4). The places in a file carry
+// the ResolvedFile of its Include, one for each time it is pasted in; those in the cart carry none of these.
+export function readingOrder(includes: Include[]): (a: CodeLocation, b: CodeLocation) => number {
+  const hashes = new Map(includes.map(({ stmt, resolvedFile }) => [ resolvedFile, stmt.loc!.start.index ]));
+  const inCart = (at: CodeLocation) => {
+    const hash = hashes.get(at.filename);
+    return hash === undefined ? at.index : hash + 0.5;
+  };
+  return (a, b) => inCart(a) - inCart(b) || a.index - b.index;
 }
 
 export type ParserOptions = {
@@ -120,12 +140,23 @@ export default class Parser {
 
   private readonly ends = new Map<ResolvedFile, Token>();
 
+  // The bounds of the main file's end-of-file tokens, which an error at one of them takes: they start at the last token
+  // read and end past the code.
+  private readonly endsOfFile = new Set<Bounds>();
+
   private readonly spanning: ASTNode[] = [];
 
   locations: Marker[] = [];
 
   // Keep track of all errors that occurred while parsing.
   errors: errors.ParseError[] = [];
+
+  // The errors PICO-8 reports before Lua reads the code, each with the stage it checks them at: 0 loading the cart, 1
+  // pasting in its #include files, 2 counting its tokens (sortErrors).
+  private readonly stages = new Map<errors.ParseError, number>();
+
+  // The errors of the parse, besides those of a stage, that leave the syntax tree as the code is (Chunk.stopsReading).
+  private readonly readOn = new Set<errors.ParseError>();
 
   // The error of a goto, a label or a break, kept apart from the others until the end: only one, the first that Lua
   // finds, and only when Lua finds no other error before it (stoppedBefore).
@@ -136,6 +167,8 @@ export default class Parser {
   private includedComments: Comment_[] = [];
 
   private unresolvedIncludes: ResolvedFile[] = [];
+
+  private readonly notPasted: IncludeStatement[] = [];
 
   private includeParses = 0;
   private reportedTooManyIncludeParses = false;
@@ -279,7 +312,7 @@ export default class Parser {
       // (4.goto.end-of-chunk-local).
       const last = lastCodeStatement(body.body);
       if (last?.type === 'ReturnStatement') {
-        this.errors.push(errors.createErr(last.loc!, errMessages.returnInCart));
+        this.errors.push(this.readingOn(errors.createErr(last.loc!, errMessages.returnInCart)));
       }
       flowContext.raiseDeferredErrors(this.token);
     }
@@ -294,9 +327,10 @@ export default class Parser {
       this.takeComments(lexer);
     }
     for (const error of this.gotoErrors) {
-      this.errors.push(error);
+      this.errors.push(this.readingOn(error));
     }
-    // PICO-8 checks these before Lua reads the code, so they come after the errors that stoppedBefore looks at.
+    // PICO-8 checks these before Lua reads the code. They are made after the parse, where stoppedBefore does not see them,
+    // and sortErrors puts them first.
     if (this.code.cart) {
       this.checkCharacters();
       this.checkTokens();
@@ -305,7 +339,7 @@ export default class Parser {
       // path has .lua in it as Lua (5.load.*).
       const start = { index: 0, line: 1, column: 0, filename: this.mainFile };
       const firstLineEnd = /[\r\n]|$/.exec(this.code.text)!.index;
-      this.errors.unshift(errors.createErr({ start, end: { ...start, index: firstLineEnd, column: firstLineEnd } }, errMessages.notACart));
+      this.errors.push(this.staged(errors.createErr({ start, end: { ...start, index: firstLineEnd, column: firstLineEnd } }, errMessages.notACart), 0));
     }
     this.sortErrors();
 
@@ -315,6 +349,16 @@ export default class Parser {
     chunk.comments = this.lexer.comments;
     chunk.includedComments = this.includedComments;
     chunk.unresolvedIncludes = this.unresolvedIncludes;
+    chunk.notPasted = this.notPasted;
+    const order = readingOrder(this.includes);
+    // An error at the end of the file is drawn at the last token read, but Lua has read the code to its end.
+    const readTo = (error: errors.ParseError) => this.endsOfFile.has(error.bounds) ? error.bounds.end : error.bounds.start;
+    for (const error of this.errors) {
+      if (!this.stages.has(error) && !this.readOn.has(error) && (!chunk.stopsReadingAt || order(readTo(error), chunk.stopsReadingAt) < 0)) {
+        chunk.stopsReading = error;
+        chunk.stopsReadingAt = readTo(error);
+      }
+    }
 
     // The outline, folding and the analysis take a node that runs from one file into another to end where its first
     // file stops being read: at the #include line of the file it runs into, or at the end of the pasted file it starts
@@ -414,6 +458,7 @@ export default class Parser {
           this.takeComments(lexer);
           continue;
         }
+        this.endsOfFile.add(token.bounds);
       } else if (isSymbol(token, '#') && lexer.includeLines?.has(lexer.tokenStart)) {
         this.paste(lexer.readIncludeLine(lexer.tokenStart));
         continue;
@@ -437,7 +482,9 @@ export default class Parser {
     const resolvedInclude = resolveIncludeFile(this.mainFile, name, this.includeFileResolver);
     statement.resolvedFile = resolvedInclude;
     const pasted = this.codeToPaste(statement, written, name, resolvedInclude, tab);
-    if (pasted !== undefined) {
+    if (pasted === undefined) {
+      this.notPasted.push(statement);
+    } else {
       const lexer = new Lexer(pasted.code, resolvedInclude);
       lexer.pasted = true;
       this.lexerStack.push(lexer);
@@ -526,11 +573,27 @@ export default class Parser {
     return [ ...this.pasted.values() ].some(({ lexer, line }) => line.start.index < mainReadTo && lexer.errors.length > 0);
   }
 
+  private staged(error: errors.ParseError, stage: number): errors.ParseError {
+    this.stages.set(error, stage);
+    return error;
+  }
+
+  private readingOn(error: errors.ParseError): errors.ParseError {
+    this.readOn.add(error);
+    return error;
+  }
+
   sortErrors() {
     const mainPath = this.mainFile.path;
+    // PICO-8 loads a cart, pastes in its #include files and counts its tokens before Lua reads the code, and stops at the
+    // first of these that fails: their errors come first, by stage, then those Lua finds (limits O1, m2 q3).
+    const stage = (error: errors.ParseError) => this.stages.get(error) ?? 3;
     // The sort is stable, so errors at the same position keep the order they
     // were found in.
     this.errors.sort((a, b) => {
+      if (stage(a) !== stage(b)) {
+        return stage(a) - stage(b);
+      }
       const aPath = a.bounds.start.filename.path;
       const bPath = b.bounds.start.filename.path;
       if (aPath !== bPath) {
@@ -631,16 +694,12 @@ export default class Parser {
     if (this.includeParses >= MAX_INCLUDE_PARSES) {
       if (!this.reportedTooManyIncludeParses) {
         this.reportedTooManyIncludeParses = true;
-        this.errors.push(new errors.ParseError(`too many #includes (limit is ${MAX_INCLUDE_PARSES})`, statement.loc!));
+        this.errors.push(this.staged(new errors.ParseError(`too many #includes (limit is ${MAX_INCLUDE_PARSES})`, statement.loc!), 1));
       }
       return undefined;
     }
 
-    // PICO-8 does not open these names, whatever is on the disk (si.line.name.leading-slash,
-    // si.line.name.trailing-slash, si.line.name.char.e-acute).
-    const unopened = name.startsWith('/') ? 'PICO-8 does not open a name that starts with / from the cart\'s folder'
-      : /[\\/]$/.test(name) ? 'PICO-8 does not open a name that ends with / or \\'
-        : /[^\0-\x7f]/.test(name) ? 'PICO-8 does not open a name with a character that is not ASCII' : undefined;
+    const unopened = notOpened(name);
     if (unopened !== undefined) {
       this.errors.push(this.getIncludeStatementError(statement, written, unopened));
       return undefined;
@@ -1247,7 +1306,7 @@ export default class Parser {
   }
 
   getIncludeStatementError(statement: IncludeStatement, written: string, errorMessage: string) {
-    return new errors.ParseError(`Can't #include "${pico8Text(written)}" from ${path.basename(this.mainFile.path)}: ${errorMessage}`, statement.loc!);
+    return this.staged(new errors.ParseError(`Can't #include "${pico8Text(written)}" from ${path.basename(this.mainFile.path)}: ${errorMessage}`, statement.loc!), 1);
   }
 
   // ### Non-statements
@@ -1455,7 +1514,8 @@ export default class Parser {
   private checkVariables(flowContext: FlowContext, declared: number, at = this.previousToken): void {
     if (!flowContext.reportedTooManyVariables && flowContext.activeVariables() + declared > MAX_VARIABLES) {
       flowContext.reportedTooManyVariables = true;
-      this.errors.push(errors.createErrForToken(at, errMessages.tooManyVariables, MAX_VARIABLES, functionNamed(flowContext, at), tokenText(this.token)));
+      this.errors.push(this.readingOn(errors.createErrForToken(at, errMessages.tooManyVariables, MAX_VARIABLES, functionNamed(flowContext, at),
+        tokenText(this.token))));
     }
   }
 
@@ -1491,8 +1551,8 @@ export default class Parser {
         context.reportedTooManyUpvalues = true;
         if (!reported) {
           reported = true;
-          this.errors.push(errors.createErrForToken(this.previousToken, errMessages.tooManyUpvalues, MAX_UPVALUES, functionNamed(context, this.previousToken),
-            tokenText(this.token)));
+          this.errors.push(this.readingOn(errors.createErrForToken(this.previousToken, errMessages.tooManyUpvalues, MAX_UPVALUES,
+            functionNamed(context, this.previousToken), tokenText(this.token))));
         }
       }
     }
@@ -1537,7 +1597,7 @@ export default class Parser {
     // more when the code ends without one (5.chars.gfx, 5.chars.cr-end-*, 5.chars.no-final-newline).
     const loaded = own + (end !== undefined || lostLineBreak ? 1 : main.endsWith('\n') ? 0 : 2);
     if (loaded > MAX_CHARACTERS) {
-      this.errors.push(errors.createErrForToken(first, errMessages.codeTooLong, loaded, MAX_CHARACTERS));
+      this.errors.push(this.staged(errors.createErrForToken(first, errMessages.codeTooLong, loaded, MAX_CHARACTERS), 0));
       return;
     }
     const includeLines = this.lexer.includeLines;
@@ -1569,7 +1629,7 @@ export default class Parser {
       characters += file - characterCount(main.slice(lineStart, lineEnd(main, hash)))! + (lineStart === lastLine ? 1 : 0);
     }
     if (characters > MAX_CHARACTERS) {
-      this.errors.push(errors.createErrForToken(first, errMessages.programTooLong, characters, MAX_CHARACTERS));
+      this.errors.push(this.staged(errors.createErrForToken(first, errMessages.programTooLong, characters, MAX_CHARACTERS), 1));
     }
   }
 
@@ -1598,7 +1658,7 @@ export default class Parser {
       }
       const { at, lexer, from: offset, length } = parts[k];
       const bounds = { start: lexer.locationAt(offset + over.start - at, false), end: lexer.locationAt(offset + Math.min(over.end - at, length), true) };
-      this.errors.push(errors.createErr(bounds, errMessages.programTooLarge, count, MAX_TOKENS));
+      this.errors.push(this.staged(errors.createErr(bounds, errMessages.programTooLarge, count, MAX_TOKENS), 2));
     }
   }
 

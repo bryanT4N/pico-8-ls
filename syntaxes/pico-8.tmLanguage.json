@@ -4,6 +4,7 @@
   "scopeName": "source.pico8",
   "patterns": [
     { "include": "#cartridge-header" },
+    { "include": "#end-p8" },
     { "include": "#lua" },
     { "include": "#gfx" },
     { "include": "#label" },
@@ -11,7 +12,8 @@
     { "include": "#map" },
     { "include": "#sfx" },
     { "include": "#music" },
-    { "include": "#unknown-section" }
+    { "include": "#change-mask" },
+    { "include": "#meta" }
   ],
   "repository": {
     "cartridge-header": {
@@ -30,84 +32,112 @@
       ]
     },
 
+    "end-p8": {
+      "comment": "PICO-8 reads nothing after a line that starts with ##end_p8, and neither does the parser (server/src/parser/code.ts), so the region runs to the end of the file.",
+      "begin": "^(##end_p8).*",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.end.pico8" }
+      },
+      "end": "(?!)",
+      "name": "meta.section.end.pico8"
+    },
+
     "lua": {
-      "begin": "^(__lua__)\\s*$",
+      "comment": "As in the parser (server/src/parser/code.ts), a line that starts with the name of another section or with ##end_p8 ends the code, while a line that starts with __lua__ does not, and the code of each __lua__ section goes on from that of the one before. A while rule ends the region at those lines even inside a string or comment that the code leaves open, which an end rule would not. The parser carries such a string or comment on into a later __lua__ section, but a grammar cannot resume a region it has ended.",
+      "begin": "^(__lua__).*",
       "beginCaptures": {
         "1": { "name": "keyword.control.section.lua.pico8" }
       },
-      "end": "(?=^__[a-z0-9]+__\\s*$)",
+      "while": "^(?!__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8)",
       "name": "meta.embedded.block.pico-8-lua",
-      "patterns": [ { "include": "source.pico8.lua" } ]
+      "patterns": [
+        {
+          "match": "^(__lua__).*",
+          "captures": {
+            "1": { "name": "keyword.control.section.lua.pico8" }
+          }
+        },
+        { "include": "source.pico8.lua" }
+      ]
     },
 
     "gfx": {
-      "begin": "^(__gfx__)\\s*$",
+      "begin": "^(__gfx__).*",
       "beginCaptures": {
         "1": { "name": "keyword.control.section.gfx.pico8" }
       },
-      "end": "(?=^__[a-z0-9]+__\\s*$)",
+      "end": "(?=^(?:__lua__|__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8))",
       "name": "meta.section.gfx.pico8",
       "patterns": [ { "include": "#hex-data" } ]
     },
 
     "label": {
-      "begin": "^(__label__)\\s*$",
+      "begin": "^(__label__).*",
       "beginCaptures": {
         "1": { "name": "keyword.control.section.label.pico8" }
       },
-      "end": "(?=^__[a-z0-9]+__\\s*$)",
+      "end": "(?=^(?:__lua__|__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8))",
       "name": "meta.section.label.pico8",
       "patterns": [ { "include": "#hex-data" } ]
     },
 
     "gff": {
-      "begin": "^(__gff__)\\s*$",
+      "begin": "^(__gff__).*",
       "beginCaptures": {
         "1": { "name": "keyword.control.section.gff.pico8" }
       },
-      "end": "(?=^__[a-z0-9]+__\\s*$)",
+      "end": "(?=^(?:__lua__|__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8))",
       "name": "meta.section.gff.pico8",
       "patterns": [ { "include": "#hex-data" } ]
     },
 
     "map": {
-      "begin": "^(__map__)\\s*$",
+      "begin": "^(__map__).*",
       "beginCaptures": {
         "1": { "name": "keyword.control.section.map.pico8" }
       },
-      "end": "(?=^__[a-z0-9]+__\\s*$)",
+      "end": "(?=^(?:__lua__|__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8))",
       "name": "meta.section.map.pico8",
       "patterns": [ { "include": "#hex-data" } ]
     },
 
     "sfx": {
-      "begin": "^(__sfx__)\\s*$",
+      "begin": "^(__sfx__).*",
       "beginCaptures": {
         "1": { "name": "keyword.control.section.sfx.pico8" }
       },
-      "end": "(?=^__[a-z0-9]+__\\s*$)",
+      "end": "(?=^(?:__lua__|__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8))",
       "name": "meta.section.sfx.pico8",
       "patterns": [ { "include": "#hex-data" } ]
     },
 
     "music": {
-      "begin": "^(__music__)\\s*$",
+      "begin": "^(__music__).*",
       "beginCaptures": {
         "1": { "name": "keyword.control.section.music.pico8" }
       },
-      "end": "(?=^__[a-z0-9]+__\\s*$)",
+      "end": "(?=^(?:__lua__|__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8))",
       "name": "meta.section.music.pico8",
       "patterns": [ { "include": "#hex-data" } ]
     },
 
-    "unknown-section": {
-      "begin": "^(__[a-z0-9]+__)\\s*$",
+    "change-mask": {
+      "begin": "^(__change_mask__).*",
       "beginCaptures": {
-        "1": { "name": "keyword.control.section.pico8" }
+        "1": { "name": "keyword.control.section.change-mask.pico8" }
       },
-      "end": "(?=^__[a-z0-9]+__\\s*$)",
-      "name": "meta.section.other.pico8",
+      "end": "(?=^(?:__lua__|__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8))",
+      "name": "meta.section.change-mask.pico8",
       "patterns": [ { "include": "#hex-data" } ]
+    },
+
+    "meta": {
+      "begin": "^__meta:.*",
+      "beginCaptures": {
+        "0": { "name": "keyword.control.section.meta.pico8" }
+      },
+      "end": "(?=^(?:__lua__|__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8))",
+      "name": "meta.section.meta.pico8"
     },
 
     "hex-data": {

@@ -5,7 +5,7 @@ import * as path from 'path';
 import { analyze } from '../analysis/binder';
 import { CallExpression, Identifier, StringLiteral } from '../expressions';
 import ResolvedFile, { fileText, FileResolver, RealFileResolver, resolveIncludeFile } from '../file-resolver';
-import { AssignmentStatement, CallStatement, FunctionDeclaration, IfStatement, Statement } from '../statements';
+import { AssignmentStatement, CallStatement, Chunk, FunctionDeclaration, IfStatement, Statement } from '../statements';
 import { formatError, parse, parseInChild, TestFilesResolver } from './test-utils';
 
 const lines = (...l: string[]) => l.join('\n');
@@ -184,7 +184,7 @@ describe('#include', function () {
     ], 'aprinth(' ]);
     assert.deepStrictEqual(read('s="a\\z\n[["\n#include nope.lua\nprinth("ok")', {}), [[ 'main_test_file 3:0 unexpected symbol \'#\' near \'include\'' ], 'a[[' ]);
     assert.deepStrictEqual(read('s="a\\z\n#include nope.lua"\nprinth(s)', {})[0], [
-      'main_test_file 1:2 unfinished string near \'"aprinth(s)\'', 'main_test_file 2:0 Can\'t #include "nope.lua"" from main_test_file: File does not exist',
+      'main_test_file 2:0 Can\'t #include "nope.lua"" from main_test_file: File does not exist', 'main_test_file 1:2 unfinished string near \'"aprinth(s)\'',
     ]);
     assert.deepStrictEqual(read('s="a\\\n#include nope.lua\\\n"\nprinth(s)', {}), [[], 'a\n#include nope.lua\n' ]);
     // An editor shows the CR of an LF and a CR as a line of its own.
@@ -194,7 +194,7 @@ describe('#include', function () {
     }
     // A lone CR is dropped from a file that is not a cart, so the \ is before the [.
     assert.deepStrictEqual(read('s="a\\\r[["\n#include nope.lua', {}), [[
-      'main_test_file 1:2 invalid escape sequence near \'\\[\'', 'main_test_file 3:0 Can\'t #include "nope.lua" from main_test_file: File does not exist',
+      'main_test_file 3:0 Can\'t #include "nope.lua" from main_test_file: File does not exist', 'main_test_file 1:2 invalid escape sequence near \'\\[\'',
     ], 'a[[' ]);
     assert.deepStrictEqual(read('#include a.lua\nb"\nprinth(s)', { 'a.lua': 's="a\\z\n' }), [[], 'ab' ]);
     assert.deepStrictEqual(read('#include a.lua\n#include b.lua\nprinth(s)', { 'a.lua': 's="a\\z\n', 'b.lua': '  c"' }), [[], 'ac' ]);
@@ -506,6 +506,8 @@ describe('#include', function () {
       const chunk = parseWith(code, files);
       return [ chunk.errors.map(formatError), chunk.block.body.filter(s => s.type === 'FunctionDeclaration').map(s => ((s as FunctionDeclaration).identifier as Identifier).name) ];
     };
+    const printed = (chunk: Chunk) => chunk.block.body.filter((s): s is CallStatement => s.type === 'CallStatement')
+      .map(s => ((s.expression as CallExpression).arguments[0] as StringLiteral).value);
 
     it('takes a file as a cart, whatever its name, when its first line has pico-8 cartridge from its first p on', () => {
       const code = tabs('function t0() end', 'function t1() end');
@@ -646,6 +648,72 @@ describe('#include', function () {
     it('takes a \\ at the end of a pasted file into a string with the first line break after the file, as PICO-8 does', () => {
       assert.deepStrictEqual(parseWith('#include a.lua\nprinth(s)', { 'a.lua': 's = "a\\' }).errors.map(formatError),
         [ 'a.lua 1:4 unfinished string near \'"a\n\'' ]);
+    });
+
+    it('reads the #include lines after a --[[ or --[==[ that the code does not close, which is a comment to the end of its line there', () => {
+      // task-9 unclosed: the included files do not exist, and PICO-8's first message names the one it read.
+      const first = (code: string) => formatError(parseWith(H + code, {}).errors[0]);
+      const cannot = (name: string, line: number) => `main_test_file ${line}:0 Can't #include "${name}" from main_test_file: File does not exist`;
+      assert.deepStrictEqual([
+        first('--[[\n#include a.lua\n'), first('--[==[\n]]\n#include a.lua\n'), first('--[[\nx=1\n#include a.lua\n'),
+        first('--[[ s=[==[\n#include a.lua\n]==]\n'), first('--[[\n#include a.lua\n__gfx__\n]]\n__lua__\n#include b.lua\n'),
+        first('--[[\n#include a.lua\n##end_p8\n]]\n'), first('--[[\n#include a.lua\n__gfx__\n0000\n__lua__\n]]\n#include b.lua\n'),
+        first('s=[[\n#include a.lua\n'),
+      ], [ cannot('a.lua', 5), cannot('a.lua', 6), cannot('a.lua', 6), cannot('a.lua', 5), cannot('a.lua', 5), cannot('a.lua', 5), cannot('b.lua', 10),
+        'main_test_file 4:2 unfinished long string (starting at line 4) near \'<eof>\'' ]);
+    });
+
+    it('pastes a file into a --[[ that the cart leaves open, whose ]] closes it, as PICO-8 does', () => {
+      // m2 q4, case by case.
+      const run = (main: string, files: Record<string, string>) => {
+        const chunk = parseWith(H + main, files);
+        return [ chunk.errors.map(formatError)[0], printed(chunk) ];
+      };
+      const open = 'printh("before")\n--[[\n';
+      assert.deepStrictEqual([
+        run(open + 'printh("in comment")\n#include a.lua\nprinth("after include")', { 'a.lua': 'printh("a1")\n]]\nprinth("a2")' }),
+        run(open + '#include a.lua\nprinth("after include")', { 'a.lua': 'printh("a1") ]] printh("a2")\nprinth("a3")' }),
+        run('printh("before") --[[ printh("in comment")\n#include a.lua\nprinth("after include")', { 'a.lua': ']]\nprinth("a2")' }),
+        run('printh("before")\n--[==[\n#include a.lua\nprinth("after include")', { 'a.lua': 'printh("a1")\n]]\nprinth("a2")\n]==]\nprinth("a3")' }),
+        run(open + '#include a.lua\nprinth("between")\n#include b.lua\nprinth("after include")', { 'a.lua': 'printh("a1")', 'b.lua': 'printh("b1")\n]]\nprinth("b2")' }),
+      ], [
+        [ undefined, [ 'before', 'a2', 'after include' ]], [ undefined, [ 'before', 'a2', 'a3', 'after include' ]],
+        [ undefined, [ 'before', 'a2', 'after include' ]], [ undefined, [ 'before', 'a3', 'after include' ]],
+        [ undefined, [ 'before', 'b2', 'after include' ]],
+      ]);
+      assert.deepStrictEqual([
+        run(open + '#include a.lua\nprinth("after include")', { 'a.lua': 'printh("a1")' })[0],
+        run(open + '#include a.lua\nprinth("after include")', { 'a.lua': 'printh("a1")\n]]\nprinth("a2")\nx = = 1' })[0],
+        run(open + '#include a.lua\nprinth("after include")\nx = = 1', { 'a.lua': ']]\nprinth("a2")' })[0],
+      ], [ 'main_test_file 5:0 unfinished long comment (starting at line 5) near \'<eof>\'', 'a.lua 4:4 <expression> expected near \'=\'',
+        'main_test_file 8:4 <expression> expected near \'=\'' ]);
+    });
+
+    it('ends a cart\'s code at a line, from the third on, that starts with ##end_p8, and reads nothing after it', () => {
+      // M1 fact 17 (probes/task-3/endp8).
+      assert.deepStrictEqual(functions(H + 'function a() end\n##end_p8\nfunction b() end\n__lua__\nfunction c() end\n#include nope.lua', {}), [[], [ 'a' ]]);
+      assert.deepStrictEqual(functions(H + 'function a() end\n##end_p8 \nx = = 1', {}), [[], [ 'a' ]]);
+      // On the second line it is the version (line2), and on the third it ends the cart before any section (line3).
+      assert.deepStrictEqual(functions('pico-8 cartridge // http://www.pico-8.com\n##end_p8\n__lua__\nfunction a() end', {}), [[], [ 'a' ]]);
+      assert.deepStrictEqual(functions('pico-8 cartridge // http://www.pico-8.com\nversion 42\n##end_p8\n__lua__\nfunction a() end', {}), [[], []]);
+      // In a section of data, it ends the cart before a later __lua__ (then-lua), and the code ends at that section.
+      assert.deepStrictEqual(functions(H + 'function a() end\n__gfx__\n0000\n##end_p8\n__lua__\nfunction c() end', {}), [[], [ 'a' ]]);
+      assert.deepStrictEqual(parseWith(H + 'if x then\n__gfx__\n0000\n##end_p8\n', {}).errors.map(formatError),
+        [ 'main_test_file 5:0 \'end\' expected (to close \'if\' at line 4) near \'<eof>\'' ]);
+      // Indented or cut short, it is text of the long string.
+      assert.deepStrictEqual(functions(H + 's=[[\n ##end_p8\n##end_p\n]]\nfunction b() end', {}), [[], [ 'b' ]]);
+      // With more after it on the line, it still ends the cart (rows-suffix).
+      assert.deepStrictEqual(functions(H + 's=[[\n##end_p8x\n]]\nfunction b() end', {})[1], []);
+      // In upper case it is code (rows-upper). In a file that is not a cart it is code too, as the rule is a cart's.
+      const upper = functions(H + 'function a() end\n##END_P8\nfunction b() end', {});
+      assert.deepStrictEqual([ upper[0][0], upper[1] ], [ 'main_test_file 5:0 unexpected symbol \'#\' near \'#\'', [ 'a', 'b' ]]);
+      assert.strictEqual(formatError(parseWith(H + '#include a.lua', { 'a.lua': 'function a() end\n##end_p8\nfunction b() end' }).errors[0]),
+        'a.lua 2:0 unexpected symbol \'#\' near \'#\'');
+    });
+
+    it('takes __change_mask__ as a section, whose lines are not code', () => {
+      // M1 fact 16 (probes/task-3/probe-mask.p8).
+      assert.deepStrictEqual(functions(H + 'function a() end\n__change_mask__\n0000\n__lua__\nfunction b() end', {}), [[], [ 'a', 'b' ]]);
     });
   });
 });

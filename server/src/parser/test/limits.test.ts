@@ -8,6 +8,7 @@ const cartErrors = (code: string, files: Record<string, string> = {}) =>
 // x={1,...,8200} and printh("ok") are 8,206 tokens.
 const over = (line: string) => `x={${Array.from({ length: 8200 }, (_, k) => k + 1).join(',')}}\n${line}\nprinth("ok")`;
 const numbers = (n: number) => `x={${Array.from({ length: n }, (_, k) => k + 1).join(',')}}\nprinth("ok")`;
+const unplaced = (errors: string[]) => errors.map(error => error.replace(/^main\.p8 \d+:\d+ /, ''));
 // #include a.lua (a 65519-character comment), --x and printh("ok") are 65538 characters to PICO-8 with #include files.
 const charsWith = (line: string, files: Record<string, string>) =>
   cartErrors(`#include a.lua\n--x\n${line}printh("ok")\n`, { 'a.lua': `--${'a'.repeat(65516)}\n`, ...files });
@@ -34,16 +35,55 @@ describe('PICO-8 limits of a cart', () => {
     assert.deepStrictEqual(parse(numbers(9000)).errors, []);
   });
 
+  it('reports too many tokens before any error Lua finds, as PICO-8 does', () => {
+    // m2 q3: tok-syntax-error and tok-syntax-error-last; x = = 1 adds 4 tokens to the 9006.
+    for (const code of [ 'x = = 1\n' + numbers(9000), numbers(9000) + '\nx = = 1' ]) {
+      assert.deepStrictEqual(unplaced(cartErrors(code)).slice(0, 2), [ 'program too large: 9010 / 8192 tokens', '<expression> expected near \'=\'' ]);
+    }
+  });
+
+  it('reports a cart too long to load first, then an #include it cannot read, then too many tokens, then the rest, as PICO-8 does', () => {
+    // limits O1: loading, then #includes, then tokens, then compiling.
+    assert.deepStrictEqual(unplaced(cartErrors('x = = 1\n#include nope.lua\n' + numbers(9000))).slice(0, 3), [
+      'Can\'t #include "nope.lua" from main.p8: File does not exist', 'program too large: 9010 / 8192 tokens', '<expression> expected near \'=\'' ]);
+    assert.match(cartErrors('x = = 1\n#include nope.lua\n--' + 'a'.repeat(70000))[0], /the code is longer than PICO-8 loads: \d+ \/ 65536 characters$/);
+    // Both errors are on the # of the #include line, the cart's first token.
+    assert.match(cartErrors('#include nope.lua\nx = = 1\n--' + 'a'.repeat(70000))[0], /the code is longer than PICO-8 loads: \d+ \/ 65536 characters$/);
+  });
+
+  it('reports too many #includes and code longer than PICO-8 runs with its #include files before any error Lua finds, as PICO-8 does', () => {
+    // limits O1: the #include lines and the count with #include files come before compiling.
+    assert.deepStrictEqual(cartErrors('x = = 1\n' + '#include a.lua\n'.repeat(257), { 'a.lua': 'y=1\n' }),
+      [ 'main.p8 261:0 too many #includes (limit is 256)', 'main.p8 4:4 <expression> expected near \'=\'' ]);
+    // The count is on the cart's first token, here the error Lua finds.
+    assert.deepStrictEqual(cartErrors('= 1\n#include a.lua\n--x\nprinth("ok")\n', { 'a.lua': `--${'a'.repeat(65516)}\n` }),
+      [ 'main.p8 4:0 program exceeds char limit: 65542 / 65536 chars', 'main.p8 4:0 unexpected symbol \'=\' near \'1\'' ]);
+  });
+
   it('counts the tokens of the files the #include lines paste in, in their place, but not the lines', () => {
     assert.deepStrictEqual(cartErrors(over('#include inc.lua'), { 'inc.lua': 'a=1\n' }), [ 'main.p8 4:39841 program too large: 8209 / 8192 tokens' ]);
     assert.deepStrictEqual(cartErrors('a=\n#include v.lua\nb=-1', { 'v.lua': '-1\n' + numbers(8184) }), [ 'v.lua 3:7 program too large: 8196 / 8192 tokens' ]);
     assert.deepStrictEqual(cartErrors('#include v.lua\nb=1', { 'v.lua': numbers(8184) + '\n#include w.lua' })[0], 'main.p8 5:2 program too large: 8193 / 8192 tokens');
   });
 
+  it('counts the tokens after a --[[ or --[==[ that the code does not close from the next line on, as PICO-8 does', () => {
+    // m2 q3: numbers(9000) is 9006 tokens with the line of the --[[ or without it, and the rest of that line is not counted.
+    assert.match(cartErrors('--[[\n' + numbers(9000))[0], /program too large: 9006 \/ 8192 tokens$/);
+    assert.match(cartErrors('--[==[\n]]\n' + numbers(9000))[0], /program too large: 9006 \/ 8192 tokens$/);
+    assert.match(cartErrors('--[[\n#include big.lua\nprinth("ok")', { 'big.lua': numbers(9000).split('\n')[0] })[0], /program too large: 9006 \/ 8192 tokens$/);
+    assert.deepStrictEqual(cartErrors('--[[ ' + numbers(9000)), [ 'main.p8 4:0 unfinished long comment (starting at line 4) near \'<eof>\'' ]);
+    assert.deepStrictEqual(cartErrors('--[[\n' + numbers(9000).replace('\n', '\n]]\n')), []);
+  });
+
+  it('does not count the tokens between a cart\'s --[[ and the ]] of a file pasted in, as PICO-8 does', () => {
+    // m2 q3 addendum: the count reads the code with the file pasted in, where the ]] closes the comment.
+    assert.deepStrictEqual(cartErrors('--[[\n' + numbers(9000).split('\n')[0] + '\n#include a.lua\nprinth("after")', { 'a.lua': ']]\nprinth("a")' }), []);
+  });
+
   it('reports too many tokens besides the errors Lua finds, each at its place', () => {
     assert.deepStrictEqual(cartErrors('x = = 1\n' + numbers(8183)), [
-      'main.p8 4:4 <expression> expected near \'=\'',
       'main.p8 6:7 program too large: 8193 / 8192 tokens',
+      'main.p8 4:4 <expression> expected near \'=\'',
     ]);
   });
 
@@ -68,6 +108,12 @@ describe('PICO-8 limits of a cart', () => {
     assert.deepStrictEqual(cartErrors(`--${'a'.repeat(65521)}\nprinth("ok")\n\r`), [ 'main.p8 5:0 the code is longer than PICO-8 loads: 65537 / 65536 characters' ]);
     assert.deepStrictEqual(cartErrors(`--${'a'.repeat(65519)}\nprinth("ok") \r`), []);
     assert.deepStrictEqual(cartErrors(`--${'a'.repeat(65520)}\nprinth("ok") \r`), [ 'main.p8 5:0 the code is longer than PICO-8 loads: 65537 / 65536 characters' ]);
+  });
+
+  it('counts the line break before ##end_p8 as the one before a section', () => {
+    const first = (end: string) => cartErrors('--' + 'a'.repeat(65540) + '\n' + end)[0];
+    assert.match(first('__gfx__\n'), /the code is longer than PICO-8 loads/);
+    assert.strictEqual(first('##end_p8\n'), first('__gfx__\n'));
   });
 
   it('reports code longer than PICO-8 runs with each #include line replaced by a cart\'s tabs joined, or a .lua\'s code and 2 more when it takes the last tab', () => {

@@ -191,7 +191,7 @@ export default class Lexer {
     };
   }
 
-  // A cart's code that stops at another section ends at the start of that section's line, as the token there.
+  // A cart's code that stops at another section or at ##end_p8 ends at the start of that line, as the token there.
   private endOfCode(): Token {
     const token = this.makeToken(TokenType.EOF, '<eof>');
     if (this.end) {
@@ -199,8 +199,8 @@ export default class Lexer {
       if (this.runs) {
         start = this.textPlace(this.end.index);
       } else {
-        // The section's line comes after the line break that ends the last line of the code, which a lone CR can end
-        // with the character after it.
+        // That line comes after the line break that ends the last line of the code, which a lone CR can end with the
+        // character after it.
         const { breaks, lineStart } = lineBreaks(this.text, this.length + this.shift.index, this.end.index);
         start = {
           index: this.end.index, line: this.line + this.shift.line + breaks,
@@ -996,8 +996,9 @@ export function onOneLine(a: Token | undefined, b: Token): boolean {
 // scan is not Lua's: it reads short strings, which \ and a line break take on to the next line, -- comments, long or
 // not, and // line comments, //[[ too (3.scan-dq-string, 3.dq-cont-include, 3.scan-line-comment-space,
 // 3.scan-slash-long), but a \z does not take a string past a line break (3.z-include), and it skips the rest of an
-// #include line (3.scan-name-brackets). Elsewhere the # is the length operator. The scan stops at the last #include
-// line.
+// #include line (3.scan-name-brackets). A --[[ or --[==[ that the text does not close is a comment to the end of its
+// line, while a long string that it does not close runs to the end (task-9 unclosed). Elsewhere the # is the length
+// operator. The scan stops at the last #include line.
 export function includeLinesOf(input: string): Set<number> | undefined {
   let hash = input.indexOf('#include ');
   if (hash < 0) {
@@ -1039,7 +1040,7 @@ function scanCodeTo(input: string, i: number, to: number): number {
     } else if (open[0] === '[') {
       end = longBracketEnd(input, i) ?? i + 1;
     } else {
-      end = (open[0] === '--' ? longBracketEnd(input, i + 2) : undefined) ?? lineEnd(input, i);
+      end = (open[0] === '--' ? longCommentEnd(input, i + 2) : undefined) ?? lineEnd(input, i);
     }
     if (end > to) {
       return end;
@@ -1068,7 +1069,21 @@ function shortStringEnd(input: string, i: number): number {
   return input.length;
 }
 
+// The end of a long bracket that opens at i, past its close, or the end of input when it does not close; undefined when
+// none opens at i.
 function longBracketEnd(input: string, i: number): number | undefined {
+  const end = longBracketClose(input, i);
+  return end === -1 ? input.length : end;
+}
+
+// The end of a long bracket that opens at i and closes later in input, past its close, else undefined.
+function longCommentEnd(input: string, i: number): number | undefined {
+  const end = longBracketClose(input, i);
+  return end === -1 ? undefined : end;
+}
+
+// Past the close of a long bracket that opens at i, or -1 when it does not close; undefined when none opens at i.
+function longBracketClose(input: string, i: number): number | undefined {
   let j = i + 1;
   while (input.charCodeAt(j) === 61) {
     j++;
@@ -1078,7 +1093,7 @@ function longBracketEnd(input: string, i: number): number | undefined {
   }
   const close = ']' + '='.repeat(j - i - 1) + ']';
   const at = input.indexOf(close, j + 1);
-  return at < 0 ? input.length : at + close.length;
+  return at < 0 ? -1 : at + close.length;
 }
 
 export function lineEnd(input: string, i: number): number {
@@ -1095,9 +1110,10 @@ export function lineFeeds(text: string): string {
 }
 
 // PICO-8 counts the tokens of a cart with its #include files pasted in before Lua reads the code, with a lexer of its
-// own that reads strings and comments as its scan for #include lines does (includeLinesOf). A character that is no
-// token is one, and "#include " where a token can start hides the rest of its line (5.tok.*). Each token counts one but
-// for these:
+// own that reads strings and comments as its scan for #include lines does (includeLinesOf): a --[[ or --[==[ that does
+// not close hides the rest of its line only, and the tokens after it count (m2 q3). A character that is no token is
+// one, and "#include " where a token can start hides the rest of its line (5.tok.*). Each token counts one but for
+// these:
 const FREE_TOKENS = new Set([ ',', '.', ':', ';', '::', ')', ']', '}', 'local', 'end' ]);
 // and a - or ~ right before a number after one of these, which counts with the number.
 const JOINS_AFTER = new Set([ '=', '(', ',', '{', '[', '==', '~=', '!=', '<', '>', '<=', '>=', '+', '-', '*', '/', '\\', '%', '^', '&', '|',
@@ -1128,7 +1144,7 @@ export function countTokens(code: string, limit: number): { count: number, over?
       continue;
     }
     if ((c === 45 || c === 47) && code.charCodeAt(i + 1) === c) {
-      i = (c === 45 ? longBracketEnd(code, i + 2) : undefined) ?? lineEnd(code, i);
+      i = (c === 45 ? longCommentEnd(code, i + 2) : undefined) ?? lineEnd(code, i);
       continue;
     }
     if (c === 35 && code.startsWith('include ', i + 1)) {

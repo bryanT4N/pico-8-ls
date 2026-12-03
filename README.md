@@ -6,7 +6,7 @@ PICO-8 Lua Language Server (PICO-8-LS) is a Visual Studio Code extension with a 
 
 ## Features
 
-- Syntax highlighting of every section of a cart, from `__lua__` to `__music__`.
+- Syntax highlighting of every section of a cart: `__lua__`, the data sections from `__gfx__` to `__music__`, `__change_mask__` and `__meta:`.
 - Errors that follow PICO-8 0.2.7, and warnings for undefined variables.
 - An outline of definitions, in which table members are grouped under their table. Breadcrumbs and sticky scroll show the same outline.
 - Go to Definition, Find References, hover with doc comments, completion and parameter hints. Find References, hover, completion and parameter hints also cover PICO-8's API.
@@ -14,10 +14,11 @@ PICO-8 Lua Language Server (PICO-8-LS) is a Visual Studio Code extension with a 
 - Folding of functions, blocks, long comments, `-->8` tabs, `#region` markers and cart sections.
 - `#include` of `.lua` files, of other carts and of single tabs of other carts.
 - Snippets for `function`, `if`, `for` and `while`, and for the glyphs of PICO-8's font, such as `p8-heart` for ♥.
+- An interface through which other extensions, such as PICO-8 Toolbox, can ask PICO-8-LS for the calls of `sfx`, `music`, `spr`, `sspr`, `fget`, `fset`, `mget`, `mset` and `map` in a cart's code, with the values of their literal numbers, and for the carts that include a file.
 
 ## Errors
 
-PICO-8-LS marks the first error at the token where PICO-8 stops reading the code. PICO-8 itself names the line on which the statement with the error begins, so the two lines can differ. Errors after the first may be less exact. While a cart has an error, its undefined-variable warnings are not shown. They are not shown either for a cart that refers to its global table `_ENV`, for example to create globals from a string, because such a cart can define globals that the analysis cannot see. Where `_ENV` is a local variable, a parameter or a loop variable, a name that no local declares is a field of that table, so it gets no undefined-variable warning, and an assignment to it does not define a global. Go to Definition, hover, completion, Find References and parameter hints still take such a name as the global of that name, since tables used this way often inherit their globals through `__index`.
+Before PICO-8 compiles a cart's code, it checks, in this order, that the `.p8` file is a cart, that the code is not longer than PICO-8 loads, that each `#include` file can be pasted in and that the code with those files is not longer than PICO-8 runs, and that the code has no more than 8,192 tokens. It reports the first check that fails. PICO-8-LS reports these errors too, and when a file has more problems than `pico-8-ls.maxNumberOfProblems`, it keeps these errors first, in that order. Of the errors in the code itself, PICO-8-LS marks the first at the token where PICO-8 stops reading. PICO-8 itself names the line on which the statement with the error begins, so the two lines can differ. Errors after that one may be less exact. While a cart has an error, its undefined-variable warnings are not shown. They are not shown either for a cart that refers to its global table `_ENV`, for example to create globals from a string, because such a cart can define globals that the analysis cannot see. Where `_ENV` is a local variable, a parameter or a loop variable, a name that no local declares is a field of that table, so it gets no undefined-variable warning, and an assignment to it does not define a global. Go to Definition, hover, completion, Find References and parameter hints still take such a name as the global of that name, since tables used this way often inherit their globals through `__index`.
 
 PICO-8-LS checks these limits of PICO-8:
 

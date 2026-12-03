@@ -6,9 +6,11 @@ import { regionMarkerOf } from './region-markers';
 export type FoldingRegion = { name: string, startLine: number, endLine: number, kind: 'tab' | 'region' };
 
 // The sections of a cart as PICO-8 reads them (readCode), __lua__ among them, each from its line to the line before the
-// next.
+// next, and the rest of the cart, which PICO-8 does not read, from a line starting with ##end_p8.
 export function getSectionFoldingRegions(textDocument: TextDocument): { startLine: number, endLine: number }[] {
-  const startLines = (readCode(textDocument.getText()).sections ?? []).map(index => textDocument.positionAt(index).line);
+  const { sections = [], endP8 } = readCode(textDocument.getText());
+  const starts = endP8 === undefined ? sections : [ ...sections, endP8 ];
+  const startLines = starts.map(index => textDocument.positionAt(index).line);
   return startLines
     .map((startLine, k) => ({ startLine, endLine: k + 1 < startLines.length ? startLines[k + 1] - 1 : textDocument.lineCount - 1 }))
     // Don't bother with sections that are empty (nothing to fold away)

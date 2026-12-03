@@ -209,6 +209,13 @@ describe('includedFiles', () => {
       [ 'game/lib.lua', 'shared/x.lua', 'game/tabs.p8' ]);
     deepStrictEqual(includedFiles(path.join(ws, 'main.p8'), CART + 'print(1)'), []);
   });
+
+  it('leaves out the names PICO-8 does not open, and the lines past its 256th, as the parser does', () => {
+    const ws = path.resolve('/ws');
+    const files = includedFiles(path.join(ws, 'main.p8'), CART + '#include /lib.lua\n#include lib.lua/\n#include lié.lua\n'
+      + '#include x.lua\n'.repeat(256) + '#include y.lua\n');
+    deepStrictEqual([ files.length, [ ...new Set(files) ].map(file => path.relative(ws, file)) ], [ 256, [ 'x.lua' ]]);
+  });
 });
 
 describe('ListedFiles', () => {
@@ -759,6 +766,13 @@ describe('ProjectIndex', () => {
       [ '1:4 <expression> expected near \'=\'' ],
       [ '1:11 \'end\' expected (to close \'function\' at line 1) near \'<eof>\'' ],
     ]);
+  });
+
+  it('keeps the errors PICO-8 reports first among the problems it sends for a file, in a cart and in a file a cart includes', () => {
+    const big = 'x = = 1\nx={' + Array.from({ length: 9000 }, (_, k) => k + 1).join(',') + '}\nprinth("ok")';
+    const index = scanned({ 'main.p8': CART + big, 'inc.p8': CART + '#include lib.lua', 'lib.lua': big });
+    const first = (name: string) => index.diagnostics([ uriOf(name) ], 1)[0].diagnostics.map(d => `${d.range.start.line + 1}:${d.range.start.character} ${d.message}`);
+    deepStrictEqual([ 'main.p8', 'lib.lua' ].map(first), [[ '5:39821 program too large: 9010 / 8192 tokens' ], [ '2:39821 program too large: 9010 / 8192 tokens' ]]);
   });
 
   it('sends each file\'s diagnostics once', () => {

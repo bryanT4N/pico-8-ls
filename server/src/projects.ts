@@ -8,7 +8,7 @@ import { ParseError, Warning } from './parser/errors';
 import ResolvedFile, { FileResolver, hasP8Extension, RealFileResolver, resolveIncludeFile } from './parser/file-resolver';
 import { readCode } from './parser/code';
 import { includeLinesOf, lineEnd } from './parser/lexer';
-import { includedName } from './parser/parser';
+import { includedName, MAX_INCLUDE_PARSES, notOpened } from './parser/parser';
 import { analyze, emptyAnalysis } from './parser/analysis/binder';
 import { Analysis, Reference } from './parser/analysis/model';
 import { definitionsAt, referenceAt, referencesOf, warningsOf } from './parser/analysis/queries';
@@ -267,10 +267,15 @@ export class ListedFiles {
       const uri = queue.pop()!;
       if (!found.has(uri)) {
         found.add(uri);
-        queue.push(...this.includers.get(url.fileURLToPath(uri).toLowerCase()) ?? []);
+        queue.push(...this.includersOf(uri));
       }
     }
     return found;
+  }
+
+  // The files whose #include lines name the file, in any case.
+  includersOf(uri: string): string[] {
+    return [ ...this.includers.get(url.fileURLToPath(uri).toLowerCase()) ?? [] ];
   }
 
   private remove(uri: string): void {
@@ -290,7 +295,10 @@ export class ListedFiles {
   }
 }
 
-// The files that the #include lines of a file name, as the parser finds them, whether they exist or not.
+// The files that the #include lines of a file name, whether they exist or not, as the parser takes them: only names
+// PICO-8 opens, and no line past its limit, so that a file has the same includers whether the file that includes it is
+// open, and its parse gives them, or not. The parser counts toward the limit only the files it pastes in, so the two
+// differ for a cart past the limit with an #include before it that fails, but PICO-8 stops at that #include.
 export function includedFiles(filePath: string, text: string): string[] {
   if (!text.includes('#include ')) {
     return [];
@@ -298,7 +306,10 @@ export function includedFiles(filePath: string, text: string): string[] {
   const { code } = readCode(text);
   const file = ResolvedFile.fromPath(filePath);
   return [ ...includeLinesOf(code) ?? [] ]
-    .map(hash => resolveIncludeFile(file, includedName(code.slice(hash + '#include '.length, lineEnd(code, hash))).name).path);
+    .map(hash => includedName(code.slice(hash + '#include '.length, lineEnd(code, hash))).name)
+    .filter(name => notOpened(name) === undefined)
+    .slice(0, MAX_INCLUDE_PARSES)
+    .map(name => resolveIncludeFile(file, name).path);
 }
 
 export type ParsedDocumentsMap = Map<string, ProjectDocument>;
@@ -374,6 +385,13 @@ export class ProjectIndex {
 
   document(uri: string): ProjectDocument | undefined {
     return this.documents.get(uri);
+  }
+
+  // The parse of the root uri and the analysis made from that parse, unless the analysis failed.
+  rootAnalysis(uri: string): { chunk: Chunk, analysis: Analysis } | undefined {
+    const document = this.documents.get(uri);
+    const project = this.projects.find(({ root }) => root === uri);
+    return document && project?.analysed === document && !project.failed ? { chunk: document.chunk, analysis: project.analysis } : undefined;
   }
 
   // Returns every known URI, and those it dropped or that left, so that their old diagnostics are cleared.
@@ -534,8 +552,9 @@ export class ProjectIndex {
   }
 
   // PICO-8 reads a file that a root includes only pasted into the root, so such a file has the errors that the parses
-  // of the roots containing it find in it, each once, in order of place: a block it leaves for the root to close is
-  // none. A root, or a file in no project, has those of its own parse.
+  // of the roots containing it find in it, each once: a block it leaves for the root to close is none. A root, or a file
+  // in no project, has those of its own parse. The errors keep the order of each parse, which puts first those PICO-8
+  // reports first, so the cut to maxNumberOfProblems keeps them.
   private errors(uri: string): ParseError[] {
     const containing = this.projectsOf(uri);
     const parses = containing.length === 0 || containing[0].root === uri ? [ uri ] : containing.map(project => project.root);
@@ -549,7 +568,7 @@ export class ProjectIndex {
         }
       }
     }
-    return errors.sort((a, b) => a.bounds.start.index - b.bounds.start.index);
+    return errors;
   }
 
   workspaceSymbols(query: string, options: OutlineOptions = NO_OUTLINE_OPTIONS): SymbolInformation[] {
