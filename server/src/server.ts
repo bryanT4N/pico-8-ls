@@ -8,7 +8,9 @@ import {
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import Parser from './parser/parser';
 import { boundsToString } from './parser/types';
-import { isParseError } from './parser/errors';
+import { errMessages, isParseError } from './parser/errors';
+import { analyze } from './parser/analysis/binder';
+import { Analysis } from './parser/analysis/model';
 import { builtinInfo } from './parser/builtins';
 import ResolvedFile, { fileText, hasP8Extension, pathToFileURL } from './parser/file-resolver';
 import { Chunk } from './parser/statements';
@@ -27,6 +29,7 @@ import { builtinMarkdown } from './hover';
 import { builtinSignatureHelp, CallContext, callContextAt } from './signature-help';
 import { DEFAULT_SETTINGS, PicoSettings, settingsFrom } from './settings';
 import { guarded } from './guarded';
+import { CartCode, cartCodeOf, collectCalls, includingCarts, notRead } from './cart-code';
 
 process.stderr.write('PICO-8-LS language server starting.\n');
 
@@ -93,6 +96,11 @@ let budgetShown = false;
 // Nothing is published until every workspace folder is listed, read and taken, once for all of them: a file taken
 // before the files that include it, as one the editor opens at the start, would show problems that are not there.
 let started = false;
+// Resolves where started is set, for the requests that wait for the first scan.
+let endFirstScan!: () => void;
+const firstScan = new Promise<void>(resolve => {
+  endFirstScan = resolve;
+});
 
 // The index asks while it changes, so this answers false for a URI that is not a file's rather than throw.
 function isMember(uri: string): boolean {
@@ -273,11 +281,13 @@ function scanWorkspace() {
       })))).flat();
     } finally {
       started = true;
+      endFirstScan();
       endScan(read, index.uris(), roots.length);
     }
   }).catch(reason => {
     console.error('Failed to get workspace folder(s):', reason);
     started = true;
+    endFirstScan();
     publish(index.uris());
   });
 }
@@ -697,6 +707,87 @@ connection.onRequest('pico-8-ls/belongsToCart', guarded('tell whether a file bel
   }
   return index.isIncluded(params.uri);
 }));
+
+// The files whose #include lines name the file. For an open file they come from its parse in the index, which has the
+// editor's text, and for any other from what the scans noted of its text on the disk, which names files in lower case.
+function includersOf(uri: string): string[] {
+  const filePath = pathOf(uri);
+  if (filePath === undefined) {
+    return [];
+  }
+  const name = filePath.toLowerCase();
+  const open = documents.keys().filter(other => index.document(other)?.chunk.includes?.some(({ resolvedFile }) => resolvedFile.path.toLowerCase() === name));
+  return [ ...listed.includersOf(uri).filter(other => !documents.get(other)), ...open ];
+}
+
+function cartsIncluding(uri: string): string[] {
+  return includingCarts(uri, includersOf);
+}
+
+// From the index when it holds the cart as the root of a project whose analysis is of the cart's current parse.
+// Otherwise, as for a cart outside the workspace folders or, past the budget, one that no open file needs, the cart is
+// parsed and analysed here without the index, and the text that textOf kept of it goes after, as belongsToCart lets go
+// of what it reads: the server keeps the texts of the files that the index holds.
+function cartCode(uri: string): CartCode {
+  const filePath = pathOf(uri);
+  if (filePath === undefined) {
+    return notRead('not a file URI');
+  }
+  if (!hasP8Extension(filePath)) {
+    return notRead('not a .p8 file');
+  }
+  const kept = diskText.has(uri);
+  try {
+    const read = index.rootAnalysis(uri) ?? parseAndAnalyse(uri);
+    if (typeof read === 'string') {
+      return notRead(read);
+    }
+    const notACart = read.chunk.errors.find(error => error.message === errMessages.notACart);
+    if (notACart) {
+      return notRead(notACart.message);
+    }
+    return cartCodeOf(uri, collectCalls(read.chunk, read.analysis), file => documents.get(file)?.version ?? null, cartsIncluding);
+  } finally {
+    if (!kept && !index.document(uri)) {
+      diskText.delete(uri);
+    }
+  }
+}
+
+// The cart's parse and the analysis of that parse, or why there are none.
+function parseAndAnalyse(uri: string): { chunk: Chunk, analysis: Analysis } | string {
+  const text = textOf(uri);
+  if (text === undefined) {
+    return 'the file does not exist or cannot be read';
+  }
+  const chunk = parseText(uri, text);
+  if (!chunk) {
+    return 'the parser failed on this file';
+  }
+  try {
+    return { chunk, analysis: analyze(chunk) };
+  } catch (e) {
+    console.error(`Failed to analyse ${uri}`, e);
+    return 'the analysis failed on this file';
+  }
+}
+
+// Both requests wait for the first scan to end, cartCode too, as the carts of each file of a cart's code come from the
+// #include lines that the scans note. A request that fails, once its error is logged, tells the extension that asked to
+// do without PICO-8-LS, where an empty answer would tell it that the cart has no calls or that no cart includes the file.
+function afterFirstScan<R>(what: string, answer: (uri: string) => R): (params: { uri: string }) => Promise<R> {
+  const answerGuarded = guarded<{ uri: string }, R>(what, () => {
+    throw new Error(`Failed to ${what}`);
+  }, params => answer(params.uri));
+  return async params => {
+    await firstScan;
+    return answerGuarded(params);
+  };
+}
+
+connection.onRequest('pico-8-ls/cartCode', afterFirstScan('give the code of a cart', cartCode));
+
+connection.onRequest('pico-8-ls/cartsIncluding', afterFirstScan('give the carts that include a file', cartsIncluding));
 
 function offsetOf(params: TextDocumentPositionParams): number | undefined {
   return documents.get(params.textDocument.uri)?.offsetAt(params.position);

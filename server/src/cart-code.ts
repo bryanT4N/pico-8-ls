@@ -2,9 +2,11 @@ import { Range } from 'vscode-languageserver/node';
 import { Analysis, Reference } from './parser/analysis/model';
 import { placeOf } from './parser/analysis/queries';
 import { CallExpression, Comment_, Expression, Identifier, isComment, StringCallExpression, TableCallExpression } from './parser/expressions';
+import { fileURLToPath, hasP8Extension } from './parser/file-resolver';
 import { readingOrder } from './parser/parser';
 import { Chunk, IncludeStatement } from './parser/statements';
 import { ASTNode, Bounds, boundsContain, CodeLocation } from './parser/types';
+import { compareStrings } from './parser/util';
 import { ASTVisitor } from './parser/visitor';
 import { rangeOf } from './ranges';
 
@@ -141,6 +143,40 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
   problems.sort((a, b) => order(a.at, b.at));
 
   return { files, calls: [ ...calls.values() ], incomplete: problems.map(({ problem }) => problem) };
+}
+
+// Every file of the cart has the cart among its carts, also where the includers that cartsOf goes by leave it out, as
+// for a cart outside the workspace folders, which no scan lists.
+export function cartCodeOf(cart: string, read: CartRead, versionOf: (uri: string) => number | null, cartsOf: (uri: string) => string[]): CartCode {
+  return {
+    complete: read.incomplete.length === 0,
+    incomplete: read.incomplete,
+    files: read.files.map(uri => ({ uri, version: versionOf(uri), carts: uri === cart ? [ cart ] : byPath([ ...cartsOf(uri), cart ]) })),
+    calls: read.calls,
+  };
+}
+
+export function notRead(message: string): CartCode {
+  return { complete: false, incomplete: [{ kind: 'not-read', message }], files: [], calls: [] };
+}
+
+// The .p8 files that include the file: those whose #include lines name it or name a file that includes it, and so on
+// up, through .p8 files too. PICO-8 reports an #include in an included file as an error and does not follow it, but the
+// cart that such a line leads to is still the one the file is written for.
+export function includingCarts(file: string, includers: (uri: string) => string[]): string[] {
+  const found = new Set<string>();
+  for (const queue = [ ...includers(file) ]; queue.length > 0;) {
+    const uri = queue.pop()!;
+    if (uri !== file && !found.has(uri)) {
+      found.add(uri);
+      queue.push(...includers(uri));
+    }
+  }
+  return byPath([ ...found ].filter(hasP8Extension));
+}
+
+function byPath(uris: string[]): string[] {
+  return [ ...new Set(uris) ].sort((a, b) => compareStrings(fileURLToPath(a), fileURLToPath(b)));
 }
 
 // Where PICO-8 has read a node to its end. A node that runs from one file into another has the end of its loc in the file

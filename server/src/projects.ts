@@ -267,10 +267,15 @@ export class ListedFiles {
       const uri = queue.pop()!;
       if (!found.has(uri)) {
         found.add(uri);
-        queue.push(...this.includers.get(url.fileURLToPath(uri).toLowerCase()) ?? []);
+        queue.push(...this.includersOf(uri));
       }
     }
     return found;
+  }
+
+  // The files whose #include lines name the file, in any case.
+  includersOf(uri: string): string[] {
+    return [ ...this.includers.get(url.fileURLToPath(uri).toLowerCase()) ?? [] ];
   }
 
   private remove(uri: string): void {
@@ -374,6 +379,13 @@ export class ProjectIndex {
 
   document(uri: string): ProjectDocument | undefined {
     return this.documents.get(uri);
+  }
+
+  // The parse of the root uri and the analysis made from that parse, unless the analysis failed.
+  rootAnalysis(uri: string): { chunk: Chunk, analysis: Analysis } | undefined {
+    const document = this.documents.get(uri);
+    const project = this.projects.find(({ root }) => root === uri);
+    return document && project?.analysed === document && !project.failed ? { chunk: document.chunk, analysis: project.analysis } : undefined;
   }
 
   // Returns every known URI, and those it dropped or that left, so that their old diagnostics are cleared.
