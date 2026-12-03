@@ -13,7 +13,7 @@ This file lists the main changes in each version of PICO-8 Lua Language Server (
 
 - An `#include` line after a `--[[` that the cart does not close is read, as in PICO-8 0.2.7, so a file it includes can close the comment. Such a cart gets no false `unfinished long comment`, and the code after the `]]` is read. The tokens on the lines after a `--[[` that nothing closes are counted, as PICO-8 counts them.
 - A line that starts with `##end_p8` ends a cart's code, as in PICO-8 0.2.7. Nothing after it is read or highlighted as code, and the rest of the file folds as one region. A line that starts with `__change_mask__` starts a section, as `__gfx__` does. Neither gives a false error.
-- Highlighting starts a section at every line that PICO-8 takes as one, such as a line that starts with `__change_mask__` or `__meta:`, even after a string or comment that the code leaves open. A line such as `__foo__`, which PICO-8 reads as code, is highlighted as code.
+- Highlighting starts a section at every line that PICO-8 takes as one, such as a line that starts with `__change_mask__` or `__meta:`. A section other than `__lua__` does so even after a string or comment that the code leaves open. A line such as `__foo__`, which PICO-8 reads as code, is highlighted as code.
 - When a file has more problems than `pico-8-ls.maxNumberOfProblems`, PICO-8-LS keeps first the errors that PICO-8 0.2.7 checks for before it compiles the code, in the order in which it checks for them: a `.p8` file that is not a cart, code longer than PICO-8 loads, an `#include` file that cannot be pasted in or code longer than PICO-8 runs with those files, then too many tokens.
 
 ## 0.8.1

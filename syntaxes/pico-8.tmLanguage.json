@@ -43,14 +43,22 @@
     },
 
     "lua": {
-      "comment": "As in the parser (server/src/parser/code.ts), a line that starts with a section name or ##end_p8 ends the code. A while rule ends the region there even inside a string or comment the code leaves open, which an end rule would not.",
+      "comment": "As in the parser (server/src/parser/code.ts), a line that starts with the name of another section or with ##end_p8 ends the code, while a line that starts with __lua__ does not, and the code of each __lua__ section goes on from that of the one before. A while rule ends the region at those lines even inside a string or comment that the code leaves open, which an end rule would not. The parser carries such a string or comment on into a later __lua__ section, but a grammar cannot resume a region it has ended.",
       "begin": "^(__lua__).*",
       "beginCaptures": {
         "1": { "name": "keyword.control.section.lua.pico8" }
       },
-      "while": "^(?!__lua__|__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8)",
+      "while": "^(?!__gfx__|__gff__|__label__|__map__|__sfx__|__music__|__change_mask__|__meta:|##end_p8)",
       "name": "meta.embedded.block.pico-8-lua",
-      "patterns": [ { "include": "source.pico8.lua" } ]
+      "patterns": [
+        {
+          "match": "^(__lua__).*",
+          "captures": {
+            "1": { "name": "keyword.control.section.lua.pico8" }
+          }
+        },
+        { "include": "source.pico8.lua" }
+      ]
     },
 
     "gfx": {
