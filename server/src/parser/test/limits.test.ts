@@ -66,6 +66,15 @@ describe('PICO-8 limits of a cart', () => {
     assert.deepStrictEqual(cartErrors('#include v.lua\nb=1', { 'v.lua': numbers(8184) + '\n#include w.lua' })[0], 'main.p8 5:2 program too large: 8193 / 8192 tokens');
   });
 
+  it('counts the tokens after a --[[ or --[==[ that the code does not close from the next line on, as PICO-8 does', () => {
+    // m2 q3: numbers(9000) is 9006 tokens with the line of the --[[ or without it, and the rest of that line is not counted.
+    assert.match(cartErrors('--[[\n' + numbers(9000))[0], /program too large: 9006 \/ 8192 tokens$/);
+    assert.match(cartErrors('--[==[\n]]\n' + numbers(9000))[0], /program too large: 9006 \/ 8192 tokens$/);
+    assert.match(cartErrors('--[[\n#include big.lua\nprinth("ok")', { 'big.lua': numbers(9000).split('\n')[0] })[0], /program too large: 9006 \/ 8192 tokens$/);
+    assert.deepStrictEqual(cartErrors('--[[ ' + numbers(9000)), [ 'main.p8 4:0 unfinished long comment (starting at line 4) near \'<eof>\'' ]);
+    assert.deepStrictEqual(cartErrors('--[[\n' + numbers(9000).replace('\n', '\n]]\n')), []);
+  });
+
   it('reports too many tokens besides the errors Lua finds, each at its place', () => {
     assert.deepStrictEqual(cartErrors('x = = 1\n' + numbers(8183)), [
       'main.p8 6:7 program too large: 8193 / 8192 tokens',
@@ -94,6 +103,12 @@ describe('PICO-8 limits of a cart', () => {
     assert.deepStrictEqual(cartErrors(`--${'a'.repeat(65521)}\nprinth("ok")\n\r`), [ 'main.p8 5:0 the code is longer than PICO-8 loads: 65537 / 65536 characters' ]);
     assert.deepStrictEqual(cartErrors(`--${'a'.repeat(65519)}\nprinth("ok") \r`), []);
     assert.deepStrictEqual(cartErrors(`--${'a'.repeat(65520)}\nprinth("ok") \r`), [ 'main.p8 5:0 the code is longer than PICO-8 loads: 65537 / 65536 characters' ]);
+  });
+
+  it('counts the line break before ##end_p8 as the one before a section', () => {
+    const first = (end: string) => cartErrors('--' + 'a'.repeat(65540) + '\n' + end)[0];
+    assert.match(first('__gfx__\n'), /the code is longer than PICO-8 loads/);
+    assert.strictEqual(first('##end_p8\n'), first('__gfx__\n'));
   });
 
   it('reports code longer than PICO-8 runs with each #include line replaced by a cart\'s tabs joined, or a .lua\'s code and 2 more when it takes the last tab', () => {

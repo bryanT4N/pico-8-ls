@@ -13,8 +13,8 @@ export type Code = {
   code: string,
   runs: Run[],
   cart: boolean,
-  // The line that ends a cart's code by starting another section, as __gfx__ does: where it starts in the text, and the
-  // length of the start that makes it one.
+  // The line that ends a cart's code by starting another section, as __gfx__ does, or by starting with ##end_p8, after
+  // which PICO-8 reads nothing (M1 fact 17): where it starts in the text, and the length of the start that makes it one.
   end?: { index: number, length: number },
   // Set when a CR that ends a cart takes the line break before it, which ends the code.
   lostLineBreak?: boolean,
@@ -22,7 +22,7 @@ export type Code = {
   sections?: number[],
 };
 
-const SECTIONS = [ '__lua__', '__gfx__', '__gff__', '__label__', '__map__', '__sfx__', '__music__', '__meta:' ];
+const SECTIONS = [ '__lua__', '__gfx__', '__gff__', '__label__', '__map__', '__sfx__', '__music__', '__change_mask__', '__meta:' ];
 
 // PICO-8 takes a file as a cart, whatever its name, when its first line, from its first p on, starts with
 // "pico-8 cartridge" (si.pin.kind.txt.text-before-header.0, si.pin.head.blank-first,
@@ -81,7 +81,8 @@ export function codeIndexOf(code: Code, index: number): number | undefined {
 // first line is the header and the second the version, whatever it holds (si.pin.head.junk-line2,
 // si.tab.cart.no-version.1). The code is the lines of every section that a line starting with __lua__ starts, up to a
 // line that starts as another section does (si.pin.head.two-lua-tabs-2, si.t28.section.main.gfxx,
-// si.t28.section.main.meta, si.t28.section.main.meta-no-colon).
+// si.t28.section.main.meta, si.t28.section.main.meta-no-colon, M1 fact 16). A line from the third on that starts with
+// ##end_p8 ends the cart, and PICO-8 reads nothing after it (M1 fact 17); the code ends there as at a section.
 function cartCode(text: string): Code {
   // The runs of the text that the code is made of, each with an LF after it when it ends at a lone CR.
   const pieces: { from: number, to: number, lf: boolean }[] = [];
@@ -121,6 +122,12 @@ function cartCode(text: string): Code {
       to = taken = j - 1;
       after = text.length;
     }
+    if (line >= 2 && to - i >= 8 && text.startsWith('##end_p8', i)) {
+      if (inCode) {
+        end = { index: i, length: 8 };
+      }
+      break;
+    }
     lastWasCode = false;
     const section = line < 2 || text.charCodeAt(i) !== 95 || text.charCodeAt(i + 1) !== 95 ? undefined
       : SECTIONS.find(word => to - i >= word.length && text.startsWith(word, i));
@@ -151,7 +158,7 @@ function cartCode(text: string): Code {
     }
     i = after;
   }
-  // A long string or comment that the section stops ends with the line before it.
+  // A long string or comment that the section or ##end_p8 stops ends with the line before it.
   if (end) {
     const last = pieces[pieces.length - 1];
     if (last) {
