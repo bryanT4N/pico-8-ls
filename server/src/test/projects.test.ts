@@ -761,6 +761,13 @@ describe('ProjectIndex', () => {
     ]);
   });
 
+  it('keeps the errors PICO-8 reports first among the problems it sends for a file, in a cart and in a file a cart includes', () => {
+    const big = 'x = = 1\nx={' + Array.from({ length: 9000 }, (_, k) => k + 1).join(',') + '}\nprinth("ok")';
+    const index = scanned({ 'main.p8': CART + big, 'inc.p8': CART + '#include lib.lua', 'lib.lua': big });
+    const first = (name: string) => index.diagnostics([ uriOf(name) ], 1)[0].diagnostics.map(d => `${d.range.start.line + 1}:${d.range.start.character} ${d.message}`);
+    deepStrictEqual([ 'main.p8', 'lib.lua' ].map(first), [[ '5:39821 program too large: 9010 / 8192 tokens' ], [ '2:39821 program too large: 9010 / 8192 tokens' ]]);
+  });
+
   it('sends each file\'s diagnostics once', () => {
     const index = scanned(localAfterInclude());
     const sent = index.diagnostics([ uriOf('lib.lua'), uriOf('main.p8') ], 100);

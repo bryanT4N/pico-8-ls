@@ -534,8 +534,9 @@ export class ProjectIndex {
   }
 
   // PICO-8 reads a file that a root includes only pasted into the root, so such a file has the errors that the parses
-  // of the roots containing it find in it, each once, in order of place: a block it leaves for the root to close is
-  // none. A root, or a file in no project, has those of its own parse.
+  // of the roots containing it find in it, each once: a block it leaves for the root to close is none. A root, or a file
+  // in no project, has those of its own parse. The errors keep the order of each parse, which puts first those PICO-8
+  // reports first, so the cut to maxNumberOfProblems keeps them.
   private errors(uri: string): ParseError[] {
     const containing = this.projectsOf(uri);
     const parses = containing.length === 0 || containing[0].root === uri ? [ uri ] : containing.map(project => project.root);
@@ -549,7 +550,7 @@ export class ProjectIndex {
         }
       }
     }
-    return errors.sort((a, b) => a.bounds.start.index - b.bounds.start.index);
+    return errors;
   }
 
   workspaceSymbols(query: string, options: OutlineOptions = NO_OUTLINE_OPTIONS): SymbolInformation[] {
