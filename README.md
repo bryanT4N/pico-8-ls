@@ -6,7 +6,7 @@ PICO-8 Lua Language Server (PICO-8-LS) is a Visual Studio Code extension with a 
 
 ## Features
 
-- Syntax highlighting of every section of a cart, from `__lua__` to `__music__`.
+- Syntax highlighting of every section of a cart: `__lua__`, the data sections from `__gfx__` to `__music__`, `__change_mask__` and `__meta:`.
 - Errors that follow PICO-8 0.2.7, and warnings for undefined variables.
 - An outline of definitions, in which table members are grouped under their table. Breadcrumbs and sticky scroll show the same outline.
 - Go to Definition, Find References, hover with doc comments, completion and parameter hints. Find References, hover, completion and parameter hints also cover PICO-8's API.
