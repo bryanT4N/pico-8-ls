@@ -20,6 +20,8 @@ export type Code = {
   lostLineBreak?: boolean,
   // Where each line that starts a section of a cart, __lua__ among them, starts in the text.
   sections?: number[],
+  // Where the line that starts with ##end_p8 starts in the text, whether the code is open there or not.
+  endP8?: number,
 };
 
 const SECTIONS = [ '__lua__', '__gfx__', '__gff__', '__label__', '__map__', '__sfx__', '__music__', '__change_mask__', '__meta:' ];
@@ -93,6 +95,7 @@ function cartCode(text: string): Code {
   let inCode = false;
   let codeStart = text.length;
   const sections: number[] = [];
+  let endP8: number | undefined;
   for (let i = 0, line = 0; i < text.length; line++) {
     let j = i;
     while (j < text.length && text.charCodeAt(j) !== 10 && text.charCodeAt(j) !== 13) {
@@ -123,6 +126,7 @@ function cartCode(text: string): Code {
       after = text.length;
     }
     if (line >= 2 && to - i >= 8 && text.startsWith('##end_p8', i)) {
+      endP8 = i;
       if (inCode) {
         end = { index: i, length: 8 };
       }
@@ -176,7 +180,7 @@ function cartCode(text: string): Code {
   if (runs.length === 0) {
     runs.push({ at: 0, from: codeStart });
   }
-  return { text, code, runs, cart: true, end, lostLineBreak, sections };
+  return { text, code, runs, cart: true, end, lostLineBreak, sections, endP8 };
 }
 
 // PICO-8 splits a cart's code, without its last line break, at each line -->8 between two line breaks, the first

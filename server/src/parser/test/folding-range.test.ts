@@ -554,6 +554,19 @@ __map__
     deepEquals(getSectionFoldingRegions(TextDocument.create('test.p8', 'pico-8', 0, '__lua__\nfunction a() end\n__gfx__\n0000\n')), []);
   });
 
+  it('ends the section open at a line starting with ##end_p8 on the line before it, and folds the rest, which PICO-8 does not read, from there', () => {
+    const head = 'pico-8 cartridge // http://www.pico-8.com\nversion 42\n';
+    deepEquals(getSectionFoldingRegions(TextDocument.create('test.p8', 'pico-8', 0, head + '__lua__\nx=1\n##end_p8\n__gfx__\n0000\n0000\n')), [
+      { startLine: 2, endLine: 3 },
+      { startLine: 4, endLine: 8 },
+    ]);
+    deepEquals(getSectionFoldingRegions(TextDocument.create('test.p8', 'pico-8', 0, head + '__lua__\nx=1\n__gfx__\n0000\n##end_p8\n__lua__\ny=1\n')), [
+      { startLine: 2, endLine: 3 },
+      { startLine: 4, endLine: 5 },
+      { startLine: 6, endLine: 9 },
+    ]);
+  });
+
   it('returns no regions for a plain .lua file', () => {
     const code = 'function a() end\nfunction b() end\n';
     const textDocument = TextDocument.create('test.lua', 'pico-8-lua', 0, code);

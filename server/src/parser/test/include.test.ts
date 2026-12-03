@@ -690,16 +690,29 @@ describe('#include', function () {
     });
 
     it('ends a cart\'s code at a line, from the third on, that starts with ##end_p8, and reads nothing after it', () => {
-      // M1 facts 16 and 17 (probes/task-3/endp8).
+      // M1 fact 17 (probes/task-3/endp8).
       assert.deepStrictEqual(functions(H + 'function a() end\n##end_p8\nfunction b() end\n__lua__\nfunction c() end\n#include nope.lua', {}), [[], [ 'a' ]]);
       assert.deepStrictEqual(functions(H + 'function a() end\n##end_p8 \nx = = 1', {}), [[], [ 'a' ]]);
+      // On the second line it is the version (line2), and on the third it ends the cart before any section (line3).
       assert.deepStrictEqual(functions('pico-8 cartridge // http://www.pico-8.com\n##end_p8\n__lua__\nfunction a() end', {}), [[], [ 'a' ]]);
+      assert.deepStrictEqual(functions('pico-8 cartridge // http://www.pico-8.com\nversion 42\n##end_p8\n__lua__\nfunction a() end', {}), [[], []]);
+      // In a section of data, it ends the cart before a later __lua__ (then-lua), and the code ends at that section.
+      assert.deepStrictEqual(functions(H + 'function a() end\n__gfx__\n0000\n##end_p8\n__lua__\nfunction c() end', {}), [[], [ 'a' ]]);
+      assert.deepStrictEqual(parseWith(H + 'if x then\n__gfx__\n0000\n##end_p8\n', {}).errors.map(formatError),
+        [ 'main_test_file 5:0 \'end\' expected (to close \'if\' at line 4) near \'<eof>\'' ]);
       // Indented or cut short, it is text of the long string.
       assert.deepStrictEqual(functions(H + 's=[[\n ##end_p8\n##end_p\n]]\nfunction b() end', {}), [[], [ 'b' ]]);
+      // With more after it on the line, it still ends the cart (rows-suffix).
       assert.deepStrictEqual(functions(H + 's=[[\n##end_p8x\n]]\nfunction b() end', {})[1], []);
+      // In upper case it is code (rows-upper). In a file that is not a cart it is code too, as the rule is a cart's.
+      const upper = functions(H + 'function a() end\n##END_P8\nfunction b() end', {});
+      assert.deepStrictEqual([ upper[0][0], upper[1] ], [ 'main_test_file 5:0 unexpected symbol \'#\' near \'#\'', [ 'a', 'b' ]]);
+      assert.strictEqual(formatError(parseWith(H + '#include a.lua', { 'a.lua': 'function a() end\n##end_p8\nfunction b() end' }).errors[0]),
+        'a.lua 2:0 unexpected symbol \'#\' near \'#\'');
     });
 
     it('takes __change_mask__ as a section, whose lines are not code', () => {
+      // M1 fact 16 (probes/task-3/probe-mask.p8).
       assert.deepStrictEqual(functions(H + 'function a() end\n__change_mask__\n0000\n__lua__\nfunction b() end', {}), [[], [ 'a', 'b' ]]);
     });
   });

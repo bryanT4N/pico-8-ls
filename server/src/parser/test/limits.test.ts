@@ -75,6 +75,11 @@ describe('PICO-8 limits of a cart', () => {
     assert.deepStrictEqual(cartErrors('--[[\n' + numbers(9000).replace('\n', '\n]]\n')), []);
   });
 
+  it('does not count the tokens between a cart\'s --[[ and the ]] of a file pasted in, as PICO-8 does', () => {
+    // m2 q3 addendum: the count reads the code with the file pasted in, where the ]] closes the comment.
+    assert.deepStrictEqual(cartErrors('--[[\n' + numbers(9000).split('\n')[0] + '\n#include a.lua\nprinth("after")', { 'a.lua': ']]\nprinth("a")' }), []);
+  });
+
   it('reports too many tokens besides the errors Lua finds, each at its place', () => {
     assert.deepStrictEqual(cartErrors('x = = 1\n' + numbers(8183)), [
       'main.p8 6:7 program too large: 8193 / 8192 tokens',
