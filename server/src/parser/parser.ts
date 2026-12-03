@@ -48,7 +48,7 @@ import { ASTNode, Bounds, boundsClone, CodeLocation } from './types';
 import Operators from './operators';
 
 // PICO-8 takes 256 #include lines in a cart and stops at the next one with "too many #includes" (3.includes-257).
-const MAX_INCLUDE_PARSES = 256;
+export const MAX_INCLUDE_PARSES = 256;
 
 // PICO-8's Lua, as Lua 5.2 (LUAI_MAXCCALLS), counts a level for each statement
 // and each subexpression, and rejects code nested more than 200 levels deep.
@@ -78,6 +78,14 @@ export function includedName(written: string): { filename: string, name: string,
   const filename = written.replace(/^[\0-\x20\x80-\uffff]+|[\0-\x20\x80-\uffff]+$/g, '');
   const colon = filename.indexOf(':');
   return { filename, name: colon < 0 ? filename : filename.slice(0, colon), tab: colon < 0 ? undefined : filename.slice(colon + 1) };
+}
+
+// Why PICO-8 does not open a name that an #include line gives, whatever is on the disk (si.line.name.leading-slash,
+// si.line.name.trailing-slash, si.line.name.char.e-acute); undefined for a name it opens.
+export function notOpened(name: string): string | undefined {
+  return name.startsWith('/') ? 'PICO-8 does not open a name that starts with / from the cart\'s folder'
+    : /[\\/]$/.test(name) ? 'PICO-8 does not open a name that ends with / or \\'
+      : /[^\0-\x7f]/.test(name) ? 'PICO-8 does not open a name with a character that is not ASCII' : undefined;
 }
 
 // The order in which PICO-8 reads the places of a cart's code. It pastes a file's text in place of its #include line, so
@@ -691,11 +699,7 @@ export default class Parser {
       return undefined;
     }
 
-    // PICO-8 does not open these names, whatever is on the disk (si.line.name.leading-slash,
-    // si.line.name.trailing-slash, si.line.name.char.e-acute).
-    const unopened = name.startsWith('/') ? 'PICO-8 does not open a name that starts with / from the cart\'s folder'
-      : /[\\/]$/.test(name) ? 'PICO-8 does not open a name that ends with / or \\'
-        : /[^\0-\x7f]/.test(name) ? 'PICO-8 does not open a name with a character that is not ASCII' : undefined;
+    const unopened = notOpened(name);
     if (unopened !== undefined) {
       this.errors.push(this.getIncludeStatementError(statement, written, unopened));
       return undefined;

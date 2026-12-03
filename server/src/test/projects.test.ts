@@ -209,6 +209,13 @@ describe('includedFiles', () => {
       [ 'game/lib.lua', 'shared/x.lua', 'game/tabs.p8' ]);
     deepStrictEqual(includedFiles(path.join(ws, 'main.p8'), CART + 'print(1)'), []);
   });
+
+  it('leaves out the names PICO-8 does not open, and the lines past its 256th, as the parser does', () => {
+    const ws = path.resolve('/ws');
+    const files = includedFiles(path.join(ws, 'main.p8'), CART + '#include /lib.lua\n#include lib.lua/\n#include lié.lua\n'
+      + '#include x.lua\n'.repeat(256) + '#include y.lua\n');
+    deepStrictEqual([ files.length, [ ...new Set(files) ].map(file => path.relative(ws, file)) ], [ 256, [ 'x.lua' ]]);
+  });
 });
 
 describe('ListedFiles', () => {

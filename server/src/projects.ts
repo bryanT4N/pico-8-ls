@@ -8,7 +8,7 @@ import { ParseError, Warning } from './parser/errors';
 import ResolvedFile, { FileResolver, hasP8Extension, RealFileResolver, resolveIncludeFile } from './parser/file-resolver';
 import { readCode } from './parser/code';
 import { includeLinesOf, lineEnd } from './parser/lexer';
-import { includedName } from './parser/parser';
+import { includedName, MAX_INCLUDE_PARSES, notOpened } from './parser/parser';
 import { analyze, emptyAnalysis } from './parser/analysis/binder';
 import { Analysis, Reference } from './parser/analysis/model';
 import { definitionsAt, referenceAt, referencesOf, warningsOf } from './parser/analysis/queries';
@@ -295,7 +295,10 @@ export class ListedFiles {
   }
 }
 
-// The files that the #include lines of a file name, as the parser finds them, whether they exist or not.
+// The files that the #include lines of a file name, whether they exist or not, as the parser takes them: only names
+// PICO-8 opens, and no line past its limit, so that a file has the same includers whether the file that includes it is
+// open, and its parse gives them, or not. The parser counts toward the limit only the files it pastes in, so the two
+// differ for a cart past the limit with an #include before it that fails, but PICO-8 stops at that #include.
 export function includedFiles(filePath: string, text: string): string[] {
   if (!text.includes('#include ')) {
     return [];
@@ -303,7 +306,10 @@ export function includedFiles(filePath: string, text: string): string[] {
   const { code } = readCode(text);
   const file = ResolvedFile.fromPath(filePath);
   return [ ...includeLinesOf(code) ?? [] ]
-    .map(hash => resolveIncludeFile(file, includedName(code.slice(hash + '#include '.length, lineEnd(code, hash))).name).path);
+    .map(hash => includedName(code.slice(hash + '#include '.length, lineEnd(code, hash))).name)
+    .filter(name => notOpened(name) === undefined)
+    .slice(0, MAX_INCLUDE_PARSES)
+    .map(name => resolveIncludeFile(file, name).path);
 }
 
 export type ParsedDocumentsMap = Map<string, ProjectDocument>;
