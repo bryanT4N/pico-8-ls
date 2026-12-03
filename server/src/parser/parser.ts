@@ -132,6 +132,10 @@ export default class Parser {
 
   private readonly ends = new Map<ResolvedFile, Token>();
 
+  // The bounds of the main file's end-of-file tokens, which an error at one of them takes: they start at the last token
+  // read and end past the code.
+  private readonly endsOfFile = new Set<Bounds>();
+
   private readonly spanning: ASTNode[] = [];
 
   locations: Marker[] = [];
@@ -339,10 +343,12 @@ export default class Parser {
     chunk.unresolvedIncludes = this.unresolvedIncludes;
     chunk.notPasted = this.notPasted;
     const order = readingOrder(this.includes);
+    // An error at the end of the file is drawn at the last token read, but Lua has read the code to its end.
+    const readTo = (error: errors.ParseError) => this.endsOfFile.has(error.bounds) ? error.bounds.end : error.bounds.start;
     for (const error of this.errors) {
-      if (!this.stages.has(error) && !this.readOn.has(error)
-        && (!chunk.stopsReading || order(error.bounds.start, chunk.stopsReading.bounds.start) < 0)) {
+      if (!this.stages.has(error) && !this.readOn.has(error) && (!chunk.stopsReadingAt || order(readTo(error), chunk.stopsReadingAt) < 0)) {
         chunk.stopsReading = error;
+        chunk.stopsReadingAt = readTo(error);
       }
     }
 
@@ -444,6 +450,7 @@ export default class Parser {
           this.takeComments(lexer);
           continue;
         }
+        this.endsOfFile.add(token.bounds);
       } else if (isSymbol(token, '#') && lexer.includeLines?.has(lexer.tokenStart)) {
         this.paste(lexer.readIncludeLine(lexer.tokenStart));
         continue;

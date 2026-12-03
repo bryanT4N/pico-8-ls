@@ -68,6 +68,12 @@ describe('the calls of a cart\'s code', () => {
     ], [[ 'sfx?', 'music?', 'map?', 'spr', 'sspr', 'fget', 'fset', 'mget', 'mset' ], [ 'sfx?', 'spr' ], [ 'map?', 'mget' ], [ 'sfx?', 'spr' ], [ 'spr', 'music?' ]]);
   });
 
+  it('marks a call uncertain whose name has no reference in the analysis given, as in the analysis of another parse', () => {
+    const code = HEAD + 'spr(1)';
+    assert.deepStrictEqual(collectCalls(analyzeCode(code).chunk, analyzeCode(code).analysis).calls.map(call => call.name + (call.certain ? '' : '?')),
+      [ 'spr?' ]);
+  });
+
   it('gives the calls before the first syntax or lexical error in PICO-8\'s reading order, and where that error is', () => {
     const lib = { 'a.lua': 'spr(2)\nx = = 1\nspr(3)' };
     assert.deepStrictEqual([ calls('spr(1)\n#include a.lua\nspr(4)', lib), problems('spr(1)\n#include a.lua\nspr(4)', lib) ],
@@ -77,6 +83,16 @@ describe('the calls of a cart\'s code', () => {
     assert.deepStrictEqual(calls('spr(1)\n#include a.lua\nx = = 1\nspr(3)', { 'a.lua': 'spr(2)' }), [ 'main_test_file 4:0 spr(1)', 'a.lua 1:0 spr(2)' ]);
     // A call that holds the error was not read whole.
     assert.deepStrictEqual(marks('sfx(1) spr(0x1p4) music(2)'), [ 'sfx' ]);
+  });
+
+  it('keeps the calls read whole before an error at the end of the file, which Lua reports at the last token it read', () => {
+    assert.deepStrictEqual([ calls('function f()\nspr(1)'), problems('function f()\nspr(1)') ],
+      [[ 'main_test_file 5:0 spr(1)' ], [ 'syntax-error main_test_file 5:5 \'end\' expected (to close \'function\' at line 4) near \'<eof>\'' ]]);
+    assert.deepStrictEqual([ calls('function f()\nspr(1) \n'), calls('sfx(0)\nfunction f()\nspr(1)\nmusic(2)') ],
+      [[ 'main_test_file 5:0 spr(1)' ], [ 'main_test_file 4:0 sfx(0)', 'main_test_file 6:0 spr(1)', 'main_test_file 7:0 music(2)' ]]);
+    // Lua reads the comment after the last token, and stops there before it comes to the end of the file.
+    assert.deepStrictEqual(problems('function f()\nspr(1)\n--[['),
+      [ 'syntax-error main_test_file 6:0 unfinished long comment (starting at line 6) near \'<eof>\'' ]);
   });
 
   it('does not stop at a limit, a goto or label error, a return in the cart or an #include it cannot read', () => {
@@ -98,10 +114,14 @@ describe('the calls of a cart\'s code', () => {
     }
   });
 
-  it('cuts a call by where it is read to its end, and gives no value to a minus and its number on either side of an #include line', () => {
+  it('cuts a call by where it is read to its end, and gives no value to an argument whose text is not all in the call\'s file', () => {
     // The call runs from the included file into the cart, past the malformed number there.
     assert.deepStrictEqual([ calls('#include a.lua\n1..2)', { 'a.lua': 'spr(1,' }), calls('sfx(1) spr(1..2) music(2)') ],
       [[], [ 'main_test_file 4:0 sfx(1)' ]]);
+    // The argument is in the other file.
+    assert.deepStrictEqual([ calls('spr(\n#include a.lua\n)', { 'a.lua': '5' }), calls('spr(\n#include a.lua\n)', { 'a.lua': '-3' }),
+      calls('#include a.lua\n5)', { 'a.lua': 'spr(' }) ], [[ 'main_test_file 4:0 spr(_)' ], [ 'main_test_file 4:0 spr(_)' ], [ 'a.lua 1:0 spr(_)' ]]);
+    // A minus and its number are on either side of an #include line.
     assert.deepStrictEqual([ calls('spr(-\n#include a.lua\n3)', { 'a.lua': '' }), calls('spr(-\n#include nope.lua\n3)'), calls('spr(-\n3)') ],
       [[ 'main_test_file 4:0 spr(_)' ], [ 'main_test_file 4:0 spr(_)' ], [ 'main_test_file 4:0 spr(-3)' ]]);
   });
@@ -116,6 +136,11 @@ describe('the calls of a cart\'s code', () => {
     assert.deepStrictEqual(calls('spr(1)\n#include a.lua\nspr(3)', { 'a.lua': 'spr(2)' }),
       [ 'main_test_file 4:0 spr(1)', 'a.lua 1:0 spr(2)', 'main_test_file 6:0 spr(3)' ]);
     assert.deepStrictEqual(calls('#include a.lua\ndo local _ENV={}\n#include a.lua\nend', { 'a.lua': 'sfx(1) spr(2)\n' }), [ 'a.lua 1:0 sfx?(1)', 'a.lua 1:7 spr(2)' ]);
+    // A reading where the name is a local's leaves the call uncertain, and one that every reading leaves out is not listed.
+    const lib = { 'a.lua': 'spr(1)' };
+    assert.deepStrictEqual([ calls('do local spr=print\n#include a.lua\nend\n#include a.lua', lib),
+      calls('#include a.lua\ndo local spr=print\n#include a.lua\nend', lib), calls('local spr=print\n#include a.lua\n#include a.lua', lib) ],
+    [[ 'a.lua 1:0 spr?(1)' ], [ 'a.lua 1:0 spr?(1)' ], []]);
   });
 
   it('lists the cart, then each file it pastes in, once, in reading order', () => {

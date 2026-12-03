@@ -1,7 +1,7 @@
 import { ParseError } from './errors';
 import { Comment_, Expression, Identifier, VarargLiteral, Variable, MemberExpression, Whitespace } from './expressions';
 import ResolvedFile from './file-resolver';
-import { ASTNode } from './types';
+import { ASTNode, CodeLocation } from './types';
 
 export type Block = ASTNode & {
   type: 'Block',
@@ -153,11 +153,14 @@ export type Chunk = {
   includes?: Include[],
   // The files that the main file's #includes could not find or read. A file that appears later can be one of them.
   unresolvedIncludes?: ResolvedFile[],
-  // The first error in reading order (readingOrder) past which the syntax tree is the parser's guess: a lexical or
-  // syntax error, too many nested levels among them. The other errors leave the tree as the code is: those PICO-8 finds
-  // before Lua reads the code, too many local variables or upvalues, a goto, label or break error, and a return in the
-  // cart.
+  // The first error in reading order (readingOrder) that leaves the syntax tree unlike the code: a lexical or syntax
+  // error, too many nested levels among them. The parser leaves out the whole statement that a syntax error is in, and
+  // past the error the tree is its guess. The other errors leave the tree as the code is: those PICO-8 finds before Lua
+  // reads the code, too many local variables or upvalues, a goto, label or break error, and a return in the cart.
   stopsReading?: ParseError,
+  // Where Lua stops reading at stopsReading: where the error starts, or, for one at the end of the file, which is drawn at
+  // the last token read, past the code.
+  stopsReadingAt?: CodeLocation,
   // The #include statements whose file is not pasted in: one not found or not read, a name PICO-8 does not open, a tab
   // the file does not have, and those past the limit of #includes.
   notPasted?: IncludeStatement[],

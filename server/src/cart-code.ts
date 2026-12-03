@@ -18,10 +18,12 @@ import { rangeOf } from './ranges';
 
 export type CallName = 'sfx' | 'music' | 'spr' | 'sspr' | 'fget' | 'fset' | 'mget' | 'mset' | 'map';
 export interface Arg { range: Range; value?: number }
-// range: the whole call. args: the arguments as written, in order, each without its outer parentheses.
+// range: the call, or its part in file for a call that runs from one file into another. args: the arguments as written,
+// in order, each without its outer parentheses. An argument whose text is not all in file, or holds an #include line,
+// has no value, and its range is in the file it starts in.
 export interface Call { name: CallName; file: string; range: Range; certain: boolean; args: Arg[] }
-// syntax-error: the calls are those before it. missing-include: the file's calls are not given. not-read: the cart has no
-// code to give.
+// syntax-error: the calls given are among those that end before it, and some of these can be missing, as the calls of the
+// statement it is in. missing-include: the file's calls are not given. not-read: the cart has no code to give.
 export type Incomplete =
   | { kind: 'syntax-error'; file: string; range: Range; message: string }
   | { kind: 'missing-include'; file: string; range: Range; name: string }
@@ -86,30 +88,40 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
 
   const finder = new CallFinder();
   finder.visit(chunk);
-  const stop = chunk.stopsReading?.bounds.start;
+  const stop = chunk.stopsReadingAt;
+  // A file pasted in twice is read twice, and its calls are the same text: one call, at its first reading.
   const calls = new Map<string, Call>();
+  // The places of the readings whose name is a local's there.
+  const locals = new Set<string>();
   for (const { name, node, base, args } of finder.found.sort((a, b) => order(a.node.loc!.start, b.node.loc!.start))) {
     if (stop && order(endOf(node, order), stop) > 0) {
       continue;
     }
+    const place = placeOf(node.loc!);
     // Without a reference, nothing shows that the name reaches PICO-8's function.
     const reference = references.get(base.loc!);
     if (reference && reference.symbol.kind !== 'global') {
+      locals.add(place);
       continue;
     }
     const certain = reference !== undefined && !reference.symbol.references.some(({ write }) => write)
       && !(GLOBALS.includes(name) && (reference.underLocalEnv || globalEnv));
-    // A file pasted in twice is read twice, and its calls are the same text.
-    const place = placeOf(node.loc!);
     const first = calls.get(place);
     if (first) {
       first.certain &&= certain;
       continue;
     }
-    calls.set(place, { name, file: node.loc!.start.filename.fileURL, range: rangeOf(node.loc!), certain, args: args.map(arg => {
-      const value = valueOf(arg, notPasted);
+    const file = node.loc!.start.filename;
+    calls.set(place, { name, file: file.fileURL, range: rangeOf(node.loc!), certain, args: args.map(arg => {
+      // An argument that starts in another file than the call has its range there, not in the call's file.
+      const value = arg.loc!.start.filename === file ? valueOf(arg, notPasted) : undefined;
       return value === undefined ? { range: rangeOf(arg.loc!) } : { range: rangeOf(arg.loc!), value };
     }) });
+  }
+  for (const [ place, call ] of calls) {
+    if (locals.has(place)) {
+      call.certain = false;
+    }
   }
 
   const unread = new Set(notPasted);
