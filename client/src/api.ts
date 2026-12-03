@@ -22,8 +22,9 @@ export interface CodeFile { uri: string; version: number | null; carts: string[]
 // files: the cart, then each file pasted in, once, in reading order. calls: in reading order.
 export interface CartCode { complete: boolean; incomplete: Incomplete[]; files: CodeFile[]; calls: Call[] }
 
-// Each function takes a file URI as vscode.Uri.toString() gives it, and answers once the server has first scanned the
-// workspace. It rejects when the server fails to answer, as when the server stops while answering.
+// Each function takes a file URI as vscode.Uri.toString() gives it, and every file in its answer is a file URI of that
+// form. It answers once the server has first scanned the workspace, and rejects when the server fails to answer, as
+// when the server stops while answering.
 export interface Pico8LsApi {
   apiVersion: 1;
   cartCode(cart: string): Promise<CartCode>;
