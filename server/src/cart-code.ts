@@ -318,10 +318,11 @@ function splitOf(arg: Expression, at: Place): Split | undefined {
 // The texts between the separators, the last included, with their offsets in the text and the number pal gets from
 // each by a rule drawn from the items m5 §4 measured (decimal, hex, a minus, a leading space, an empty item between two
 // others, and the letter a). Leading spaces are skipped first; then an optional minus and decimal digits, or 0x and
-// hexadecimal digits, and nothing else, are that integer, given from -32768 to 32767. An empty item other than the last
-// and an item without a decimal digit are 0. The items outside the rule are unmeasured and get no value, so that a
-// reader does not show a colour PICO-8 may not set: a fraction, binary, an exponent, a tab, a trailing space, a number
-// out of that range, an empty last item.
+// hexadecimal digits, and nothing else, are that integer, given from -32768 to 32767. An item without a decimal digit is
+// 0, an empty one too, but for a last item with no character other than spaces, tabs and line breaks: m5 §4 does not
+// tell whether split or tonum skips them, so it may be an empty last item, which is unmeasured. The items outside the
+// rule are unmeasured and get no value, so that a reader does not show a colour PICO-8 may not set: a fraction, binary,
+// an exponent, a tab, a trailing space, a number out of that range, such a last item.
 function splitItems(text: string, separator: string): { start: number, end: number, value?: number }[] {
   const parts = text.split(separator);
   let start = 0;
@@ -337,7 +338,7 @@ function splitItems(text: string, separator: string): { start: number, end: numb
       const value = minus ? 0 - size : size;
       return value >= -32768 && value <= 32767 ? { ...item, value } : item;
     }
-    return (unspaced === '' && k === parts.length - 1) || /[0-9]/.test(unspaced) ? item : { ...item, value: 0 };
+    return (k === parts.length - 1 && /^[ \t\r\n]*$/.test(part)) || /[0-9]/.test(unspaced) ? item : { ...item, value: 0 };
   });
 }
 

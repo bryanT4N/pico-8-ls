@@ -222,8 +222,11 @@ describe('the pal calls of a cart\'s code', () => {
       + 'pal(split"4 ,1.5,0b11,1e3,0x,12a,--1,\t1,32768,0xffff,-32769",1) pal(split"1,2,",1) pal(split"",1)'), [
       [ 'split[,](255,31,-16,-2,7,-32768,32767,0,0,0)', '1' ], [ 'split[,](_,_,_,_,_,_,_,_,_,_,_)', '1' ],
       [ 'split[,](1,2,_)', '1' ], [ 'split[,](_)', '1' ]]);
-    // A last item that is empty once its leading spaces are skipped is an empty last item.
+    // A last item of spaces, tabs and line breaks only may be an empty last item, as m5 §4 does not tell whether split or
+    // tonum skips them; a list that ends with a separator and a line break has one.
     assert.deepStrictEqual(palArgs('pal(split"1, ",1) pal(split" ",1)'), [[ 'split[,](1,_)', '1' ], [ 'split[,](_)', '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(split"1,2,\t",1) pal(split[[\n129,130,\n]],1) pal(split"1,\\r",1)'),
+      [[ 'split[,](1,2,_)', '1' ], [ 'split[,](129,130,_)', '1' ], [ 'split[,](1,_)', '1' ]]);
   });
 
   it('gives each item of a split string its place in the string, or the whole string where the string\'s text is not its value', () => {
