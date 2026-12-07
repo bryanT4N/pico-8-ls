@@ -178,6 +178,8 @@ describe('the pal calls of a cart\'s code', () => {
       [[ '1', '129', '1' ], [ '2', '-3', '1' ], [ '5', '131.5', '1' ], [ '_', '_', '1' ], [ '1', '_', '1' ], [ '_', '_', '1' ]]);
     assert.deepStrictEqual(palArgs('pal(1,f()) pal(f()) pal(1,2,o:p()) pal(t,g"1") pal{1} function h(...) pal(1,...) end'),
       [[ '1', '_...' ], [ '_...' ], [ '1', '2', '_...' ], [ '_', '_...' ], [ '{1=1}' ], [ '1', '_...' ]]);
+    // Parentheses keep only the first value, and a call with a table as its argument gives all of its values.
+    assert.deepStrictEqual(palArgs('pal(1,(f())) function h(...) pal(1,(...)) end pal(1,f{})'), [[ '1', '_' ], [ '1', '_' ], [ '1', '_...' ]]);
     // Lua passes on a call's values wherever its text is, also in an included file.
     assert.deepStrictEqual(palArgs('pal(1,\n#include a.lua\n)', { 'a.lua': 'f()' }), [[ '1', '_...' ]]);
     // The nine calls of apiVersion 1 get no new field.
@@ -205,6 +207,8 @@ describe('the pal calls of a cart\'s code', () => {
     // The Toolbox replaces the whole argument, which must not take an #include line in.
     assert.deepStrictEqual([ palArgs('pal({1,\n#include a.lua\n},1)', { 'a.lua': '2,' }), palArgs('pal({1,\n#include nope.lua\n2},1)') ],
       [[[ '_', '1' ]], [[ '_', '1' ]]]);
+    // A table in another file than the call has its ranges in that file, not in the call's.
+    assert.deepStrictEqual(palArgs('pal(\n#include a.lua\n,1)', { 'a.lua': '{1,2}' }), [[ '_', '1' ]]);
   });
 
   it('reads a split string given to pal as PICO-8 0.2.7 does: hex, a leading space and a minus, an empty item or one without a digit as 0, another separator', () => {
@@ -217,7 +221,7 @@ describe('the pal calls of a cart\'s code', () => {
     assert.deepStrictEqual(palArgs('pal(split("129,130",",",false),1)'), [[ '_', '1' ]]);
   });
 
-  it('gives an item of a split string no value where PICO-8\'s reading of it is not known', () => {
+  it('reads a split item of a form m5 §4 did not measure by the rule drawn from those it did, and gives no value where PICO-8\'s reading of it is not known', () => {
     assert.deepStrictEqual(palArgs('pal(split"0xff,0X1F,-0x10, -2,007,-32768,32767, ,-,abc",1)\n'
       + 'pal(split"4 ,1.5,0b11,1e3,0x,12a,--1,\t1,32768,0xffff,-32769",1) pal(split"1,2,",1) pal(split"",1)'), [
       [ 'split[,](255,31,-16,-2,7,-32768,32767,0,0,0)', '1' ], [ 'split[,](_,_,_,_,_,_,_,_,_,_,_)', '1' ],
@@ -235,6 +239,13 @@ describe('the pal calls of a cart\'s code', () => {
     assert.deepStrictEqual([ textOf(code, first.range), first.split?.items.map(item => textOf(code, item.range)),
       textOf(code, second.range), second.split?.items.map(item => textOf(code, item.range)) ],
     [ 'split"129,0x82,-3, 4,,5"', [ '129', '0x82', '-3', ' 4', '', '5' ], 'split([[1;2]],";")', [ '1', '2' ]]);
+    // An item's place, its line too; and a string on two lines gives the whole string, also where its text is its value,
+    // as with LF line breaks.
+    const at = (line: number, from: number, to: number) => ({ start: { line, character: from }, end: { line, character: to } });
+    assert.deepStrictEqual(read('x=1\npal(split"7,8",1)').calls[0].args[0].split?.items,
+      [{ range: at(4, 10, 11), value: 7 }, { range: at(4, 12, 13), value: 8 }]);
+    const twoLines = { start: { line: 3, character: 9 }, end: { line: 4, character: 3 } };
+    assert.deepStrictEqual(read('pal(split[[1,\n2]],1)').calls[0].args[0].split?.items, [{ range: twoLines, value: 1 }, { range: twoLines }]);
     // An escape, and a long string that starts with a line break, which Lua skips.
     const escaped = 'pal(split"1\\x2c2",1)';
     assert.deepStrictEqual(read(escaped).calls[0].args[0].split?.items.map(item => [ item.value, textOf(escaped, item.range) ]),
@@ -252,11 +263,12 @@ describe('the pal calls of a cart\'s code', () => {
       palArgs('pal(split"1",1) pal(split("1"),1) pal(split(("1;2"),";"),1)'),
       palArgs('local split=split pal(split"1",1)'), palArgs('do local _ENV={} pal(split"1",1) end'),
       palArgs('pal(split"1",1)\nx=_ENV'), palArgs('pal(split"1",1)\nfunction split() end'),
-      palArgs('pal(split("12",1),1) pal(split("1",""),1) pal(split("1",",,"),1) pal(split(s),1) pal(split("1",sep),1) pal(split"1"..x,1) pal(o.split"1",1)'),
+      palArgs('pal(split("12",1),1) pal(split("1",""),1) pal(split("1",",,"),1) pal(split(s),1) pal(split("1",sep),1) pal(split"1"..x,1) pal(o.split"1",1)\n'
+        + 'pal(split(),1)'),
     ], [
       [[ 'split[,](1)', '1' ], [ 'split[,](1)', '1' ], [ 'split[;](1,2)', '1' ]],
       [[ '_', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]],
-      [[ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ]],
+      [[ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ]],
     ]);
     // A digit as the separator may be read as a number, with which split cuts the string into groups.
     assert.deepStrictEqual(palArgs('pal(split("10203","0"),1)'), [[ '_', '1' ]]);
@@ -269,6 +281,7 @@ describe('the pal calls of a cart\'s code', () => {
   it('gives a split as not literal when its text is not all in the call\'s file, and where a reading of a file pasted in twice has another split', () => {
     assert.deepStrictEqual([ palArgs('pal(split(\n#include a.lua\n),1)', { 'a.lua': '"1,2"' }), palArgs('pal(split(\n#include nope.lua\n"1"),1)') ],
       [[[ '_', '1' ]], [[ '_', '1' ]]]);
+    assert.deepStrictEqual(palArgs('pal(\n#include a.lua\n,1)', { 'a.lua': 'split"1,2"' }), [[ '_', '1' ]]);
     const lib = { 'a.lua': 'pal(split"1,2",1)\n' };
     assert.deepStrictEqual([ palArgs('#include a.lua\n#include a.lua', lib), palArgs('#include a.lua\ndo local split=print\n#include a.lua\nend', lib),
       palArgs('do local _ENV={}\n#include a.lua\nend\n#include a.lua', lib) ], [[[ 'split[,](1,2)', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]]]);

@@ -80,22 +80,28 @@ class CallFinder extends ASTVisitor<void> {
   }
 
   override visitCallExpression(node: CallExpression): void {
-    this.take(node, node.arguments.filter((arg: Expression | Comment_): arg is Expression => !isComment(arg)));
+    this.take(node);
   }
 
   override visitStringCallExpression(node: StringCallExpression): void {
-    this.take(node, [ node.argument ]);
+    this.take(node);
   }
 
   override visitTableCallExpression(node: TableCallExpression): void {
-    this.take(node, [ node.arguments ]);
+    this.take(node);
   }
 
-  private take(node: Found['node'], args: Expression[]): void {
+  private take(node: Found['node']): void {
     if (node.base.type === 'Identifier' && NAMES.includes(node.base.name)) {
-      this.found.push({ name: node.base.name as CallName, node, base: node.base, args });
+      this.found.push({ name: node.base.name as CallName, node, base: node.base, args: argumentsOf(node) });
     }
   }
+}
+
+// The arguments of a call in any of its forms, without the comments that the type of f(...)'s arguments allows.
+function argumentsOf(node: Found['node']): Expression[] {
+  return node.type === 'StringCallExpression' ? [ node.argument ] : node.type === 'TableCallExpression' ? [ node.arguments ]
+    : node.arguments.filter((arg: Expression | Comment_): arg is Expression => !isComment(arg));
 }
 
 export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
@@ -252,7 +258,7 @@ function palArg(arg: Expression, last: boolean, at: Place): Arg {
 }
 
 // Whether all of the node's text is in the call's file, with no #include line in it. The reader replaces the whole range
-// of a table argument, which would otherwise leave text in another file or take the line in.
+// of a table or split argument, which would otherwise leave text in another file or take the line in.
 function inOneFile(node: ASTNode, at: Place): boolean {
   return node.loc!.start.filename === at.file && inItsFile(node, at.notPasted);
 }
@@ -291,8 +297,7 @@ function splitOf(arg: Expression, at: Place): Split | undefined {
   if (arg.type !== 'StringCallExpression' && arg.type !== 'CallExpression') {
     return undefined;
   }
-  const strings = arg.type === 'StringCallExpression' ? [ arg.argument ]
-    : arg.arguments.filter((item: Expression | Comment_): item is Expression => !isComment(item));
+  const strings = argumentsOf(arg);
   const [ string, separator ] = strings;
   if (arg.base.type !== 'Identifier' || arg.base.name !== 'split' || at.reach(arg.base, true) !== true || !inOneFile(arg, at)
     || strings.length === 0 || strings.length > 2 || string.type !== 'StringLiteral'
@@ -317,12 +322,12 @@ function splitOf(arg: Expression, at: Place): Split | undefined {
 
 // The texts between the separators, the last included, with their offsets in the text and the number pal gets from
 // each by a rule drawn from the items m5 §4 measured (decimal, hex, a minus, a leading space, an empty item between two
-// others, and the letter a). Leading spaces are skipped first; then an optional minus and decimal digits, or 0x and
-// hexadecimal digits, and nothing else, are that integer, given from -32768 to 32767. An item without a decimal digit is
-// 0, an empty one too, but for a last item with no character other than spaces, tabs and line breaks: m5 §4 does not
-// tell whether split or tonum skips them, so it may be an empty last item, which is unmeasured. The items outside the
-// rule are unmeasured and get no value, so that a reader does not show a colour PICO-8 may not set: a fraction, binary,
-// an exponent, a tab, a trailing space, a number out of that range, such a last item.
+// others, and the letter a). Leading spaces are skipped first; then an optional minus and decimal digits, or 0x or 0X
+// and hexadecimal digits, and nothing else, are that integer, given from -32768 to 32767. An item without a decimal
+// digit is 0, an empty one too, but for a last item with no character other than spaces, tabs and line breaks: m5 §4
+// does not tell whether split or tonum skips them, so it may be an empty last item, which is unmeasured. The items
+// outside the rule are unmeasured and get no value, so that a reader does not show a colour PICO-8 may not set: a
+// fraction, binary, an exponent, a tab, a trailing space, a number out of that range, such a last item.
 function splitItems(text: string, separator: string): { start: number, end: number, value?: number }[] {
   const parts = text.split(separator);
   let start = 0;
