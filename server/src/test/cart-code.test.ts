@@ -280,6 +280,7 @@ describe('the interface the client exports', () => {
     const wireTypes = (text: string) => /^export type CallName [\s\S]*?^export interface CartCode .*$/m.exec(text)?.[0];
     const client = source('client/src/api.ts');
     assert.ok(wireTypes(client));
+    assert.deepStrictEqual(client.match(/apiVersion: \d+/g), [ 'apiVersion: 2', 'apiVersion: 2' ]);
     assert.strictEqual(wireTypes(client), wireTypes(source('server/src/cart-code.ts')));
     const sent = client.match(/(?<=request<[^>]*>\(')[^']+/g);
     assert.strictEqual(sent?.length, 2);

@@ -40,7 +40,7 @@ export interface CartCode { complete: boolean; incomplete: Incomplete[]; files: 
 // form. It answers once the server has scanned the workspace, and rejects when the server fails to answer, as
 // when the server stops while answering.
 export interface Pico8LsApi {
-  apiVersion: 1;
+  apiVersion: 2;
   cartCode(cart: string): Promise<CartCode>;
   // The .p8 files that include the file, directly or through other files, sorted by path.
   cartsIncluding(file: string): Promise<string[]>;
@@ -55,7 +55,7 @@ export function pico8LsApi(client: LanguageClient): Pico8LsApi {
     return client.sendRequest<R>(method, { uri });
   };
   return {
-    apiVersion: 1,
+    apiVersion: 2,
     cartCode: cart => request<CartCode>('pico-8-ls/cartCode', cart),
     cartsIncluding: file => request<string[]>('pico-8-ls/cartsIncluding', file),
   };
