@@ -270,9 +270,10 @@ function tableItems(table: TableConstructorExpression, at: Place): TableItem[] {
 }
 
 // The forms of PICO-8's split that m5 §4 measured, split"s" and split(s, sep), and split(s), which is split"s" written
-// with parentheses; s is a string literal and sep one of one character. With a number as sep split cuts the string into
-// groups of that many characters, as the manual says, and with false as a third argument it keeps the items strings,
-// which pal was measured reading for decimal items only.
+// with parentheses; s is a string literal and sep one of one character other than a decimal digit. With a number as sep
+// split cuts the string into groups of that many characters, as the manual says, and PICO-8 takes a numeric string
+// where it expects a number (m5 §4), so a digit as sep may be read as a number, which is not measured. With false as a
+// third argument split keeps the items strings, which pal was measured reading for decimal items only.
 // The lexer keeps a string's value and not where each character of it is written, so an item's range is its text only
 // where the string is on one line and written as its value; an escape, a \z or the line break Lua skips after [[ makes
 // each item's range the whole string.
@@ -285,7 +286,7 @@ function splitOf(arg: Expression, at: Place): Split | undefined {
   const [ string, separator ] = strings;
   if (arg.base.type !== 'Identifier' || arg.base.name !== 'split' || at.reach(arg.base, true) !== true || !inOneFile(arg, at)
     || strings.length === 0 || strings.length > 2 || string.type !== 'StringLiteral'
-    || (separator && (separator.type !== 'StringLiteral' || separator.value.length !== 1))) {
+    || (separator && (separator.type !== 'StringLiteral' || separator.value.length !== 1 || /[0-9]/.test(separator.value)))) {
     return undefined;
   }
   const { raw, value, loc } = string;
@@ -305,18 +306,20 @@ function splitOf(arg: Expression, at: Place): Split | undefined {
 }
 
 // The texts between the separators, the last included, with their offsets in the text and the number pal gets from
-// each where it was measured (m5 §4). Leading spaces are skipped; then an optional minus and decimal digits, or 0x and
+// each by a rule drawn from the items m5 §4 measured (decimal, hex, a minus, a leading space, an empty item between two
+// others, and the letter a). Leading spaces are skipped first; then an optional minus and decimal digits, or 0x and
 // hexadecimal digits, and nothing else, are that integer, given from -32768 to 32767. An empty item other than the last
-// and an item without a decimal digit are 0. The other items are unmeasured and get no value, so that a reader does not
-// show a colour PICO-8 may not set: a fraction, binary, an exponent, a tab, a trailing space, a number out of that
-// range, an empty last item.
+// and an item without a decimal digit are 0. The items outside the rule are unmeasured and get no value, so that a
+// reader does not show a colour PICO-8 may not set: a fraction, binary, an exponent, a tab, a trailing space, a number
+// out of that range, an empty last item.
 function splitItems(text: string, separator: string): { start: number, end: number, value?: number }[] {
   const parts = text.split(separator);
   let start = 0;
   return parts.map((part, k) => {
     const item = { start, end: start + part.length };
     start = item.end + separator.length;
-    const number = /^ *(-?)(?:([0-9]+)|0[xX]([0-9a-fA-F]+))$/.exec(part);
+    const unspaced = part.replace(/^ +/, '');
+    const number = /^(-?)(?:([0-9]+)|0[xX]([0-9a-fA-F]+))$/.exec(unspaced);
     if (number) {
       const [ , minus, decimal, hex ] = number;
       const size = decimal !== undefined ? parseInt(decimal, 10) : parseInt(hex, 16);
@@ -324,7 +327,7 @@ function splitItems(text: string, separator: string): { start: number, end: numb
       const value = minus ? 0 - size : size;
       return value >= -32768 && value <= 32767 ? { ...item, value } : item;
     }
-    return (part === '' && k === parts.length - 1) || /[0-9]/.test(part) ? item : { ...item, value: 0 };
+    return (unspaced === '' && k === parts.length - 1) || /[0-9]/.test(unspaced) ? item : { ...item, value: 0 };
   });
 }
 

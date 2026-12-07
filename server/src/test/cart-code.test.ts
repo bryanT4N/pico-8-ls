@@ -222,6 +222,8 @@ describe('the pal calls of a cart\'s code', () => {
       + 'pal(split"4 ,1.5,0b11,1e3,0x,12a,--1,\t1,32768,0xffff,-32769",1) pal(split"1,2,",1) pal(split"",1)'), [
       [ 'split[,](255,31,-16,-2,7,-32768,32767,0,0,0)', '1' ], [ 'split[,](_,_,_,_,_,_,_,_,_,_,_)', '1' ],
       [ 'split[,](1,2,_)', '1' ], [ 'split[,](_)', '1' ]]);
+    // A last item that is empty once its leading spaces are skipped is an empty last item.
+    assert.deepStrictEqual(palArgs('pal(split"1, ",1) pal(split" ",1)'), [[ 'split[,](1,_)', '1' ], [ 'split[,](_)', '1' ]]);
   });
 
   it('gives each item of a split string its place in the string, or the whole string where the string\'s text is not its value', () => {
@@ -236,6 +238,9 @@ describe('the pal calls of a cart\'s code', () => {
       [[ 1, '"1\\x2c2"' ], [ 2, '"1\\x2c2"' ]]);
     const whole = { start: { line: 3, character: 9 }, end: { line: 4, character: 5 } };
     assert.deepStrictEqual(read('pal(split[[\n1,2]],1)').calls[0].args[0].split?.items, [{ range: whole, value: 1 }, { range: whole, value: 2 }]);
+    // A long bracket of a level above 0, whose delimiters are longer.
+    const level = 'pal(split[=[1,2]=],1)';
+    assert.deepStrictEqual(read(level).calls[0].args[0].split?.items.map(item => textOf(level, item.range)), [ '1', '2' ]);
   });
 
   it('reads only PICO-8\'s split, by the rule of sfx, on a string literal with a one-character separator, and else gives the argument as not literal', () => {
@@ -250,8 +255,12 @@ describe('the pal calls of a cart\'s code', () => {
       [[ '_', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]],
       [[ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ]],
     ]);
+    // A digit as the separator may be read as a number, with which split cuts the string into groups.
+    assert.deepStrictEqual(palArgs('pal(split("10203","0"),1)'), [[ '_', '1' ]]);
     // split gives one value, so a split as the last argument does not spread.
     assert.deepStrictEqual([ marks('do local _ENV={} pal(split"1",1) end'), palArgs('pal(split"1,2")') ], [[ 'pal' ], [[ 'split[,](1,2)' ]]]);
+    // A split that is not read is a call like any other, which may give more values.
+    assert.deepStrictEqual([ palArgs('pal(1,split(s))'), palArgs('local split=f pal(1,split"1")') ], [[[ '1', '_...' ]], [[ '1', '_...' ]]]);
   });
 
   it('gives a split as not literal when its text is not all in the call\'s file, and where a reading of a file pasted in twice has another split', () => {
