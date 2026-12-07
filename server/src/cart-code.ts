@@ -4,6 +4,7 @@ import { placeOf } from './parser/analysis/queries';
 import { CallExpression, Comment_, Expression, Identifier, isComment, StringCallExpression, TableCallExpression,
   TableConstructorExpression } from './parser/expressions';
 import ResolvedFile, { fileURLToPath, hasP8Extension } from './parser/file-resolver';
+import { P8SCII_TEXT } from './parser/p8scii';
 import { readingOrder } from './parser/parser';
 import { Chunk, IncludeStatement } from './parser/statements';
 import { ASTNode, Bounds, boundsContain, CodeLocation } from './parser/types';
@@ -293,7 +294,8 @@ function tableItems(table: TableConstructorExpression, at: Place): TableItem[] {
 }
 
 // The forms of PICO-8's split that are read: split"s", split(s), split(s, sep) and split(s, sep, convert), where s is a
-// string literal, sep one of one character, which separates whatever it is, a digit too, and convert true or false.
+// string literal, sep one of one character, which separates whatever it is, a digit too, and convert true or false. A
+// character is the text of one byte, which the lexer holds as two UTF-16 units for some glyphs (P8SCII_TEXT).
 // With false split keeps the items strings, which pal reads as it reads the numbers split makes of them (m5 §5). With
 // a number as sep split cuts the string into groups of that many characters (m5 §5); a palette is unlikely to be
 // written so, and that form is not read.
@@ -308,7 +310,7 @@ function splitOf(arg: Expression, at: Place): Split | undefined {
   const [ string, separator, convert ] = given;
   if (arg.base.type !== 'Identifier' || arg.base.name !== 'split' || at.reach(arg.base, true) !== true || !inOneFile(arg, at)
     || given.length === 0 || given.length > 3 || string.type !== 'StringLiteral'
-    || (separator && (separator.type !== 'StringLiteral' || separator.value.length !== 1))
+    || (separator && (separator.type !== 'StringLiteral' || !P8SCII_TEXT.includes(separator.value)))
     || (convert && convert.type !== 'BooleanLiteral')) {
     return undefined;
   }
@@ -333,11 +335,14 @@ function splitOf(arg: Expression, at: Place): Split | undefined {
 // with a separator and a line break sets one colour more, to 0. tonum skips spaces, tabs, line feeds and carriage
 // returns around the number, which is one + or - or none, then decimal digits with an optional point and an optional
 // exponent, or 0x or 0X and hexadecimal digits with an optional point, or 0b or 0B and binary digits with an optional
-// point, with a digit at least; the number is read into 16.16 and negated as a literal of the code is. Anything else is
-// 0: an empty item, one of blanks, a blank inside, two signs, a letter. Two kinds of item have no value, as PICO-8's
-// reading of them is not measured, so that a reader does not show a colour PICO-8 may not set: one that holds a
-// character other than ASCII's that print, a tab, a line feed and a carriage return, and a decimal number with an
-// exponent whose size reaches 32768, where 1e400 gave 0 and no rule is drawn from one case.
+// point, with a digit at least. The number is read into 16.16 and negated as a literal of the code is, and it wraps
+// whatever its size and however it is written; an exponent scales the exact decimal. Anything else is 0: an empty item,
+// one of blanks, a blank inside, two signs, a letter. Two kinds of item have no value, so that a reader does not show a
+// colour PICO-8 may not set. One holds a character whose reading is not measured: one below U+0020 other than a tab, a
+// line feed and a carriage return, or one above U+007E. The other is a number of more digits or a greater size than a
+// double holds without loss, with 16 bits for its fraction: a decimal with more than 15 digits, a hexadecimal number
+// with more than 13, a binary one with more than 52, or any number whose size is 2^36 or more, such as 1e400, which
+// PICO-8 reads as 0.
 function splitItems(text: string, separator: string): { start: number, end: number, value?: number }[] {
   let start = 0;
   return text.split(separator).map(part => {
@@ -348,26 +353,31 @@ function splitItems(text: string, separator: string): { start: number, end: numb
   });
 }
 
-const BLANKS = /^[ \t\n\r]+|[ \t\n\r]+$/g;
-const NUMBER = /^([+-]?)(?:0[xX]([0-9a-fA-F]*\.?[0-9a-fA-F]*)|0[bB]([01]*\.?[01]*)|([0-9]*\.?[0-9]*)([eE][+-]?[0-9]+)?)$/;
-const MEASURED = /^[ -~\t\n\r]*$/;
+// The point stands in a group with the digits after it, so that a run of digits matches in one way only, and an item
+// that is no number is rejected in time proportional to its length.
+const NUMBER = /^([+-]?)(?:0[xX]([0-9a-fA-F]*(?:\.[0-9a-fA-F]*)?)|0[bB]([01]*(?:\.[01]*)?)|([0-9]*(?:\.[0-9]*)?)([eE][+-]?[0-9]+)?)$/;
+const UNMEASURED = /[^ -~\t\n\r]/;
+// The most digits of a mantissa that a double holds without loss, by base.
+const MOST_DIGITS = new Map([[ 10, 15 ], [ 16, 13 ], [ 2, 52 ]]);
 
 // An item's value by the rule of splitItems.
 function itemValue(item: string): number | undefined {
-  if (!MEASURED.test(item)) {
+  if (UNMEASURED.test(item)) {
     return undefined;
   }
-  const number = NUMBER.exec(item.replace(BLANKS, ''));
+  // With no other character left, trim takes off exactly the blanks that tonum skips.
+  const number = NUMBER.exec(item.trim());
   if (!number) {
     return 0;
   }
   const [ , sign, hex, binary, decimal, exponent ] = number;
-  const digits = hex ?? binary ?? decimal;
-  if (digits === '' || digits === '.') {
+  const [ digits, base ]: [ string, number ] = hex !== undefined ? [ hex, 16 ] : binary !== undefined ? [ binary, 2 ] : [ decimal, 10 ];
+  const count = digits.replace('.', '').length;
+  if (count === 0) {
     return 0;
   }
-  const size = hex !== undefined ? digitsValue(hex, 16) : binary !== undefined ? digitsValue(binary, 2) : parseFloat(decimal + (exponent ?? ''));
-  if (exponent !== undefined && size >= 32768) {
+  const size = base === 10 ? parseFloat(decimal + (exponent ?? '')) : digitsValue(digits, base);
+  if (count > MOST_DIGITS.get(base)! || size >= 2 ** 36) {
     return undefined;
   }
   return sign === '-' ? negated(pico8Number(size)) : pico8Number(size);

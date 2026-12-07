@@ -257,10 +257,12 @@ describe('the pal calls of a cart\'s code', () => {
       [ 'split[,](129,130,0)', '1' ]]);
   });
 
-  it('gives an item no value only where its reading is not measured: a character outside those measured, an exponent that reaches 32768', () => {
-    // m5 §5: 1e400 gave 0, and no rule is drawn from one case.
-    assert.deepStrictEqual(palArgs('pal(split"1e5,4e4,1e400,-4e4",1) pal(split"12\\v,\\1281,130",1)'),
-      [[ 'split[,](_,_,_,_)', '1' ], [ 'split[,](_,_,130)', '1' ]]);
+  it('wraps a number written with an exponent as any other, and gives an item no value only where it holds a character outside those measured or a number past what a double holds without loss', () => {
+    // m5 §5: an exponent scales the exact decimal, and 1e400, which PICO-8 reads as 0, is past what a double holds.
+    assert.deepStrictEqual(palArgs('pal(split"1e5,4e4,-4e4,3.2768e4,1e10,1.1e1,0.0001e4,40000e-1",1)'),
+      [[ 'split[,](-31072,-25536,25536,-32768,-7168,11,1,4000)', '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(split"1e400,1e11,1234567890123456,0x12345678901234,12\\v,\\1281,130",1)'),
+      [[ 'split[,](_,_,_,_,_,_,130)', '1' ]]);
   });
 
   it('reads a split with a digit as its separator and with true or false as its third argument, and no other third argument', () => {
@@ -310,6 +312,8 @@ describe('the pal calls of a cart\'s code', () => {
     ]);
     // A digit separates as any other character does (m5 §5).
     assert.deepStrictEqual(palArgs('pal(split("10203","0"),1)'), [[ 'split[0](1,2,3)', '1' ]]);
+    // So does a character of one byte that the lexer holds as two UTF-16 units, as it holds byte 130.
+    assert.deepStrictEqual(palArgs('pal(split("1\\1302","\\130"),1)'), [[ 'split[\u{1f431}](1,2)', '1' ]]);
     // split gives one value, so a split as the last argument does not spread.
     assert.deepStrictEqual([ marks('do local _ENV={} pal(split"1",1) end'), palArgs('pal(split"1,2")') ], [[ 'pal' ], [[ 'split[,](1,2)' ]]]);
     // A split that is not read is a call like any other, which may give more values.
