@@ -1,8 +1,9 @@
 import { Range } from 'vscode-languageserver/node';
 import { Analysis, Reference } from './parser/analysis/model';
 import { placeOf } from './parser/analysis/queries';
-import { CallExpression, Comment_, Expression, Identifier, isComment, StringCallExpression, TableCallExpression } from './parser/expressions';
-import { fileURLToPath, hasP8Extension } from './parser/file-resolver';
+import { CallExpression, Comment_, Expression, Identifier, isComment, StringCallExpression, TableCallExpression,
+  TableConstructorExpression } from './parser/expressions';
+import ResolvedFile, { fileURLToPath, hasP8Extension } from './parser/file-resolver';
 import { readingOrder } from './parser/parser';
 import { Chunk, IncludeStatement } from './parser/statements';
 import { ASTNode, Bounds, boundsContain, CodeLocation } from './parser/types';
@@ -11,18 +12,34 @@ import { ASTVisitor } from './parser/visitor';
 import { rangeOf } from './ranges';
 
 // What other extensions learn of a cart's code: the calls of the nine API functions that take a sprite, a map cell, a
-// sound or a music pattern, as f(...), f"..." and f{...}. An argument that is a literal number, with one minus and any
-// parentheses, has the value PICO-8 reads from it (m2 q2). A string or a table has none: PICO-8 reads a string as the
-// number it holds, or else 0, and a table as 0 (m2 q5), and not every string has been measured. A call is certain when
-// its name is sure to reach PICO-8's function: nothing in the code assigns the name, and for sfx, music and map, which
-// are globals, the call is under no local _ENV and the code does not refer to its global _ENV. The other six are locals
-// of the cart's main function, which _ENV does not reach (m2 q1).
+// sound or a music pattern, and of pal, which sets a palette, as f(...), f"..." and f{...}. An argument that is a
+// literal number, with one minus and any parentheses, has the value PICO-8 reads from it (m2 q2). A string or a table
+// has none: PICO-8 reads a string as the number it holds, or else 0 (m2 q5), and not every string has been measured.
+// The nine read a table as 0 (m2 q5), while pal takes a table's items as the colours it sets (m5 §2), so only the
+// arguments of pal carry the items of a table. A call is certain when its name is sure to reach PICO-8's function:
+// nothing in the code assigns the name, and for sfx, music and map, which are globals, the call is under no local _ENV
+// and the code does not refer to its global _ENV. The other six are locals of the cart's main function, which _ENV does
+// not reach (m2 q1), and pal, like spr, is not looked up through _ENV (m5 §4).
 
-export type CallName = 'sfx' | 'music' | 'spr' | 'sspr' | 'fget' | 'fset' | 'mget' | 'mset' | 'map';
-export interface Arg { range: Range; value?: number }
+export type CallName = 'sfx' | 'music' | 'spr' | 'sspr' | 'fget' | 'fset' | 'mget' | 'mset' | 'map' | 'pal';
+// An item of a table constructor given to pal, in the order written. positional: an item without a key, whose key is
+// its place among such items, from 1. Otherwise key is the value of a [k] whose k is a literal number, as an argument's
+// value, and is absent for name = v and any other key. range and value: those of the item's value, as an argument's.
+export interface TableItem { positional: boolean; key?: number; range: Range; value?: number }
+// An item of the string given to split, in order, whose key is its place, from 1. value: the number pal gets from it,
+// absent where PICO-8's reading of it is not known. range: the item's text in the string, or the whole string where the
+// string's text is not its value, as with an escape.
+export interface SplitItem { range: Range; value?: number }
+// separator: the one character between the items.
+export interface Split { separator: string; items: SplitItem[] }
+// Only the arguments of pal have table, split and spreads, and at most one of value, table and split. table: the
+// argument is a table constructor. split: it is a call of PICO-8's split on a string literal. spreads: it is the last
+// argument and a call or ... outside parentheses, other than such a split, whose values Lua passes on, so that the
+// arguments after it may be present.
+export interface Arg { range: Range; value?: number; table?: TableItem[]; split?: Split; spreads?: true }
 // range: the call, or its part in file for a call that runs from one file into another. args: the arguments as written,
 // in order, each without its outer parentheses. An argument whose text is not all in file, or holds an #include line,
-// has no value, and its range is in the file it starts in.
+// has no value, table or split, and its range is in the file it starts in.
 export interface Call { name: CallName; file: string; range: Range; certain: boolean; args: Arg[] }
 // syntax-error: the calls given are among those that end before it, and some of these can be missing, as the calls of the
 // statement it is in. missing-include: the file's calls are not given. not-read: the cart has no code to give.
@@ -38,8 +55,8 @@ export interface CartCode { complete: boolean; incomplete: Incomplete[]; files: 
 // One parse, before the versions and carts of its files.
 export interface CartRead { files: string[]; calls: Call[]; incomplete: Incomplete[] }
 
-const NAMES: readonly string[] = [ 'sfx', 'music', 'spr', 'sspr', 'fget', 'fset', 'mget', 'mset', 'map' ];
-// The three of the nine that are globals of the cart.
+const NAMES: readonly string[] = [ 'sfx', 'music', 'spr', 'sspr', 'fget', 'fset', 'mget', 'mset', 'map', 'pal' ];
+// The calls whose name is a global of the cart, which _ENV reaches. pal, like spr, is not one (m5 §4).
 const GLOBALS: readonly string[] = [ 'sfx', 'music', 'map' ];
 
 // PICO-8 reads a number into 32 bits, 16 of them for the fraction: it cuts the fraction's bits past those and wraps the
@@ -49,6 +66,9 @@ export function pico8Number(value: number): number {
 }
 
 type Found = { name: CallName, node: CallExpression | StringCallExpression | TableCallExpression, base: Identifier, args: Expression[] };
+// What reading an argument needs. file: the call's file. reach: 'local' where the name is a local's there, else whether
+// it surely names PICO-8's function; global: the name is a global of the cart, which _ENV reaches.
+type Place = { file: ResolvedFile, notPasted: IncludeStatement[], reach: (base: Identifier, global: boolean) => boolean | 'local' };
 
 class CallFinder extends ASTVisitor<void> {
   readonly found: Found[] = [];
@@ -87,6 +107,15 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
   }
   // Code that refers to its global _ENV can set any global through it (warningsOf).
   const globalEnv = (analysis.globals.get('_ENV')?.references.length ?? 0) > 0;
+  const reach = (base: Identifier, global: boolean): boolean | 'local' => {
+    // Without a reference, nothing shows that the name reaches PICO-8's function.
+    const reference = references.get(base.loc!);
+    if (reference && reference.symbol.kind !== 'global') {
+      return 'local';
+    }
+    return reference !== undefined && !reference.symbol.references.some(({ write }) => write)
+      && !(global && (reference.underLocalEnv || globalEnv));
+  };
 
   const finder = new CallFinder();
   finder.visit(chunk);
@@ -100,25 +129,19 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
       continue;
     }
     const place = placeOf(node.loc!);
-    // Without a reference, nothing shows that the name reaches PICO-8's function.
-    const reference = references.get(base.loc!);
-    if (reference && reference.symbol.kind !== 'global') {
+    const reached = reach(base, GLOBALS.includes(name));
+    if (reached === 'local') {
       locals.add(place);
       continue;
     }
-    const certain = reference !== undefined && !reference.symbol.references.some(({ write }) => write)
-      && !(GLOBALS.includes(name) && (reference.underLocalEnv || globalEnv));
     const first = calls.get(place);
     if (first) {
-      first.certain &&= certain;
+      first.certain &&= reached;
       continue;
     }
-    const file = node.loc!.start.filename;
-    calls.set(place, { name, file: file.fileURL, range: rangeOf(node.loc!), certain, args: args.map(arg => {
-      // An argument that starts in another file than the call has its range there, not in the call's file.
-      const value = arg.loc!.start.filename === file ? valueOf(arg, notPasted) : undefined;
-      return value === undefined ? { range: rangeOf(arg.loc!) } : { range: rangeOf(arg.loc!), value };
-    }) });
+    const at: Place = { file: node.loc!.start.filename, notPasted, reach };
+    calls.set(place, { name, file: at.file.fileURL, range: rangeOf(node.loc!), certain: reached,
+      args: args.map((arg, k) => name === 'pal' ? palArg(arg, k === args.length - 1, at) : argOf(arg, at)) });
   }
   for (const [ place, call ] of calls) {
     if (locals.has(place)) {
@@ -189,6 +212,46 @@ function endOf(node: ASTNode, order: (a: CodeLocation, b: CodeLocation) => numbe
     }
   }
   return end;
+}
+
+function argOf(arg: Expression, at: Place): Arg {
+  // An argument that starts in another file than the call has its range there, not in the call's file.
+  const value = arg.loc!.start.filename === at.file ? valueOf(arg, at.notPasted) : undefined;
+  return value === undefined ? { range: rangeOf(arg.loc!) } : { range: rangeOf(arg.loc!), value };
+}
+
+// pal also takes a table of colours (m5 §2). Lua passes on every value of a last argument that is a call or ..., so
+// arguments after it may be present; parentheses keep only the first.
+function palArg(arg: Expression, last: boolean, at: Place): Arg {
+  const plain = argOf(arg, at);
+  if (arg.type === 'TableConstructorExpression' && inOneFile(arg, at)) {
+    return { ...plain, table: tableItems(arg, at) };
+  }
+  const spreads = last && !arg.parens && (arg.type === 'CallExpression' || arg.type === 'StringCallExpression'
+    || arg.type === 'TableCallExpression' || arg.type === 'VarargLiteral');
+  return spreads ? { ...plain, spreads: true } : plain;
+}
+
+// Whether all of the node's text is in the call's file, with no #include line in it. The reader replaces the whole range
+// of a table argument, which would otherwise leave text in another file or take the line in, as for a minus (valueOf).
+function inOneFile(node: ASTNode, at: Place): boolean {
+  return node.loc!.start.filename === at.file && !node.elsewhere && !at.notPasted.some(({ loc }) => boundsContain(node.loc!, loc!));
+}
+
+// The items as written. pal's own reading of keys and values, such as a key taken & 15 (m5 §2), is the reader's to apply.
+function tableItems(table: TableConstructorExpression, at: Place): TableItem[] {
+  let places = 0;
+  const items: TableItem[] = [];
+  for (const field of table.fields) {
+    if (field.type === 'Whitespace') {
+      continue;
+    }
+    const key = field.type === 'TableValue' ? ++places : field.type === 'TableKey' ? valueOf(field.key, at.notPasted) : undefined;
+    const value = valueOf(field.value, at.notPasted);
+    items.push({ positional: field.type === 'TableValue', ...(key === undefined ? {} : { key }), range: rangeOf(field.value.loc!),
+      ...(value === undefined ? {} : { value }) });
+  }
+  return items;
 }
 
 // Parentheses add no node. A minus and its number on either side of an #include line give no value: the range of the two

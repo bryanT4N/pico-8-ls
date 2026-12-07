@@ -1,7 +1,8 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Call, collectCalls } from '../cart-code';
+import { Range } from 'vscode-languageserver/node';
+import { Arg, Call, collectCalls } from '../cart-code';
 import { analyzeCode } from '../parser/test/test-utils';
 
 const HEAD = 'pico-8 cartridge // http://www.pico-8.com\nversion 42\n__lua__\n';
@@ -18,6 +19,16 @@ const calls = (code: string, files?: Record<string, string>) => read(code, files
 const marks = (code: string, files?: Record<string, string>) => read(code, files).calls.map(call => call.name + (call.certain ? '' : '?'));
 const problems = (code: string, files?: Record<string, string>) => read(code, files).incomplete.map(item => item.kind === 'not-read' ? item.message
   : `${item.kind} ${name(item.file)} ${item.range.start.line + 1}:${item.range.start.character} ${item.kind === 'syntax-error' ? item.message : item.name}`);
+// The text of a range in one-line code.
+const textOf = (code: string, range: Range) => code.slice(range.start.character, range.end.character);
+// An argument of a pal call as its value; its table as {…} of [k]=v for a literal key, k=v for a place and [_]=v for
+// another key, _ for no value; its split as split[separator](values); or _ for none of these; then ... when it spreads.
+const shownArg = (arg: Arg) => (arg.value !== undefined ? `${arg.value}`
+  : arg.table ? `{${arg.table.map(item => `${item.positional ? item.key : `[${item.key ?? '_'}]`}=${item.value ?? '_'}`).join(',')}}`
+    : arg.split ? `split[${arg.split.separator}](${arg.split.items.map(item => item.value ?? '_').join(',')})` : '_')
+  + (arg.spreads ? '...' : '');
+const palArgs = (code: string, files?: Record<string, string>) => read(code, files).calls.filter(call => call.name === 'pal')
+  .map(call => call.args.map(shownArg));
 
 describe('the calls of a cart\'s code', () => {
   it('collects the nine calls whose base is a bare name, in the forms f(...), f"..." and f{...}', () => {
@@ -148,6 +159,50 @@ describe('the calls of a cart\'s code', () => {
   it('lists the cart, then each file it pastes in, once, in reading order', () => {
     assert.deepStrictEqual(read('#include b.lua\n#include a.lua\n#include b.lua\n#include nope.lua\n#include x.p8:3', { 'a.lua': '', 'b.lua': '', 'x.p8': HEAD })
       .files.map(name), [ 'main_test_file', 'b.lua', 'a.lua' ]);
+  });
+});
+
+describe('the pal calls of a cart\'s code', () => {
+  it('reports pal calls, which only a local named pal leaves out and only a write to the name makes uncertain, as for spr', () => {
+    // m5 §4: _ENV does not reach pal, and a local named pal hides it.
+    assert.deepStrictEqual([
+      marks('pal(1,129,1) pal{1} pal"1" pal()'),
+      marks('do local _ENV={} pal(1,129,1) end\nfunction f(_ENV) pal(2,130,1) end\nx=_ENV'),
+      marks('local pal=print pal(1,129,1)\nfunction g(pal) pal(2) end'),
+      marks('pal(1,129,1)\nfunction pal() end'), marks('pal(1,129,1)\npal+=1'),
+    ], [[ 'pal', 'pal', 'pal', 'pal' ], [ 'pal', 'pal' ], [], [ 'pal?' ], [ 'pal?' ]]);
+  });
+
+  it('gives pal\'s arguments as the other calls give theirs, and marks a last argument that is a call or ... outside parentheses', () => {
+    assert.deepStrictEqual(palArgs('pal(1,129,1) pal(2,-3,1) pal(5,131.5,1) pal(c,"131",1) pal(1,(f()),1) pal(t,f(),1)'),
+      [[ '1', '129', '1' ], [ '2', '-3', '1' ], [ '5', '131.5', '1' ], [ '_', '_', '1' ], [ '1', '_', '1' ], [ '_', '_', '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(1,f()) pal(f()) pal(1,2,o:p()) pal(t,g"1") pal{1} function h(...) pal(1,...) end'),
+      [[ '1', '_...' ], [ '_...' ], [ '1', '2', '_...' ], [ '_', '_...' ], [ '{1=1}' ], [ '1', '_...' ]]);
+    // The nine calls of apiVersion 1 get no new field.
+    assert.deepStrictEqual(read('spr({1},f()) sfx"1" map{}').calls.map(call => call.args.map(arg => Object.keys(arg))),
+      [[[ 'range' ], [ 'range' ]], [[ 'range' ]], [[ 'range' ]]]);
+  });
+
+  it('gives the items of a table given to pal, each with its place or literal [k] as its key, and its value', () => {
+    // m5 §2 and §4.
+    const places = (values: number[]) => values.map((value, k) => `${k + 1}=${value}`).join(',');
+    assert.deepStrictEqual(palArgs('pal({[0]=128,129,130},1) pal({1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,140},1) pal({[3]=131,[20]=5},1)\n'
+      + 'pal({129,130}) pal({[0]=128,[1]=129,130},1) pal({129,130},1,7)'), [
+      [ '{[0]=128,1=129,2=130}', '1' ], [ `{${places([ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 140 ])}}`, '1' ],
+      [ '{[3]=131,[20]=5}', '1' ], [ '{1=129,2=130}' ], [ '{[0]=128,[1]=129,1=130}', '1' ], [ '{1=129,2=130}', '1', '7' ]]);
+    // A key or value that is not a literal number has none, and a positional item keeps its place.
+    assert.deepStrictEqual(palArgs('pal({[-1]=2,[(3)]=-(4),[0x10]=5,[i]=6,x=7,["8"]=9,c,"11",{12},f()},1)'),
+      [[ '{[-1]=2,[3]=-4,[16]=5,[_]=6,[_]=7,[_]=9,1=_,2=_,3=_,4=_}', '1' ]]);
+    const code = 'pal({ [0]=(128), 129 ; x=7 },1)';
+    const [ table ] = read(code).calls[0].args;
+    assert.deepStrictEqual([ textOf(code, table.range), table.table?.map(item => textOf(code, item.range)) ],
+      [ '{ [0]=(128), 129 ; x=7 }', [ '128', '129', '7' ]]);
+  });
+
+  it('gives a table as not literal when its text is not all in the call\'s file or holds an #include line', () => {
+    // The Toolbox replaces the whole argument, which must not take an #include line in.
+    assert.deepStrictEqual([ palArgs('pal({1,\n#include a.lua\n},1)', { 'a.lua': '2,' }), palArgs('pal({1,\n#include nope.lua\n2},1)') ],
+      [[[ '_', '1' ]], [[ '_', '1' ]]]);
   });
 });
 
