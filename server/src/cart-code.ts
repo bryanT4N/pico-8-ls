@@ -16,10 +16,12 @@ import { rangeOf } from './ranges';
 // literal number, with one minus and any parentheses, has the value PICO-8 reads from it (m2 q2). A string or a table
 // has none: PICO-8 reads a string as the number it holds, or else 0 (m2 q5), and not every string has been measured.
 // The nine read a table as 0 (m2 q5), while pal takes a table's items as the colours it sets (m5 §2), so only the
-// arguments of pal carry the items of a table. A call is certain when its name is sure to reach PICO-8's function:
-// nothing in the code assigns the name, and for sfx, music and map, which are globals, the call is under no local _ENV
-// and the code does not refer to its global _ENV. The other six are locals of the cart's main function, which _ENV does
-// not reach (m2 q1), and pal, like spr, is not looked up through _ENV (m5 §4).
+// arguments of pal carry the items of a table, or of the table split makes of a string literal (m5 §4). A call is
+// certain when its name is sure to reach PICO-8's function: nothing in the code assigns the name, and for sfx, music
+// and map, which are globals, the call is under no local _ENV and the code does not refer to its global _ENV. The other
+// six are locals of the cart's main function, which _ENV does not reach (m2 q1), and pal, like spr, is not looked up
+// through _ENV (m5 §4). split is a global as those three are (m5 §4), and an argument is read as a call of PICO-8's
+// split only where the name split is certain by their rule.
 
 export type CallName = 'sfx' | 'music' | 'spr' | 'sspr' | 'fget' | 'fset' | 'mget' | 'mset' | 'map' | 'pal';
 // An item of a table constructor given to pal, in the order written. positional: an item without a key, whose key is
@@ -134,14 +136,16 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
       locals.add(place);
       continue;
     }
+    const at: Place = { file: node.loc!.start.filename, notPasted, reach };
+    const argsRead = args.map((arg, k) => name === 'pal' ? palArg(arg, k === args.length - 1, at) : argOf(arg, at));
     const first = calls.get(place);
     if (first) {
       first.certain &&= reached;
+      // Where split is a local or under a local _ENV in one reading, it is not sure to be PICO-8's function.
+      first.args = first.args.map((arg, k) => arg.split && !argsRead[k].split ? argsRead[k] : arg);
       continue;
     }
-    const at: Place = { file: node.loc!.start.filename, notPasted, reach };
-    calls.set(place, { name, file: at.file.fileURL, range: rangeOf(node.loc!), certain: reached,
-      args: args.map((arg, k) => name === 'pal' ? palArg(arg, k === args.length - 1, at) : argOf(arg, at)) });
+    calls.set(place, { name, file: at.file.fileURL, range: rangeOf(node.loc!), certain: reached, args: argsRead });
   }
   for (const [ place, call ] of calls) {
     if (locals.has(place)) {
@@ -220,12 +224,17 @@ function argOf(arg: Expression, at: Place): Arg {
   return value === undefined ? { range: rangeOf(arg.loc!) } : { range: rangeOf(arg.loc!), value };
 }
 
-// pal also takes a table of colours (m5 §2). Lua passes on every value of a last argument that is a call or ..., so
-// arguments after it may be present; parentheses keep only the first.
+// pal also takes a table of colours (m5 §2), and the table split makes of a string (m5 §4). Lua passes on every value
+// of a last argument that is a call or ..., so arguments after it may be present; parentheses keep only the first, and
+// PICO-8's split gives only one.
 function palArg(arg: Expression, last: boolean, at: Place): Arg {
   const plain = argOf(arg, at);
   if (arg.type === 'TableConstructorExpression' && inOneFile(arg, at)) {
     return { ...plain, table: tableItems(arg, at) };
+  }
+  const split = splitOf(arg, at);
+  if (split) {
+    return { ...plain, split };
   }
   const spreads = last && !arg.parens && (arg.type === 'CallExpression' || arg.type === 'StringCallExpression'
     || arg.type === 'TableCallExpression' || arg.type === 'VarargLiteral');
@@ -258,6 +267,65 @@ function tableItems(table: TableConstructorExpression, at: Place): TableItem[] {
       ...(value === undefined ? {} : { value }) });
   }
   return items;
+}
+
+// The forms of PICO-8's split that m5 §4 measured, split"s" and split(s, sep), and split(s), which is split"s" written
+// with parentheses; s is a string literal and sep one of one character. With a number as sep split cuts the string into
+// groups of that many characters, as the manual says, and with false as a third argument it keeps the items strings,
+// which pal was measured reading for decimal items only.
+// The lexer keeps a string's value and not where each character of it is written, so an item's range is its text only
+// where the string is on one line and written as its value; an escape, a \z or the line break Lua skips after [[ makes
+// each item's range the whole string.
+function splitOf(arg: Expression, at: Place): Split | undefined {
+  if (arg.type !== 'StringCallExpression' && arg.type !== 'CallExpression') {
+    return undefined;
+  }
+  const strings = arg.type === 'StringCallExpression' ? [ arg.argument ]
+    : arg.arguments.filter((item: Expression | Comment_): item is Expression => !isComment(item));
+  const [ string, separator ] = strings;
+  if (arg.base.type !== 'Identifier' || arg.base.name !== 'split' || at.reach(arg.base, true) !== true || !inOneFile(arg, at)
+    || strings.length === 0 || strings.length > 2 || string.type !== 'StringLiteral'
+    || (separator && (separator.type !== 'StringLiteral' || separator.value.length !== 1))) {
+    return undefined;
+  }
+  const { raw, value, loc } = string;
+  // A quote, or a long bracket such as [[ or [==[, which the closing one matches in length.
+  const delimiter = raw.startsWith('[') ? raw.indexOf('[', 1) + 1 : 1;
+  const inPlace = loc!.start.line === loc!.end.line && raw.slice(delimiter, raw.length - delimiter) === value;
+  const { line, character } = rangeOf(loc!).start;
+  const position = (offset: number) => ({ line, character: character + delimiter + offset });
+  const separatorValue = separator ? separator.value : ',';
+  return {
+    separator: separatorValue,
+    items: splitItems(value, separatorValue).map(item => ({
+      range: inPlace ? { start: position(item.start), end: position(item.end) } : rangeOf(loc!),
+      ...(item.value === undefined ? {} : { value: item.value }),
+    })),
+  };
+}
+
+// The texts between the separators, the last included, with their offsets in the text and the number pal gets from
+// each where it was measured (m5 §4). Leading spaces are skipped; then an optional minus and decimal digits, or 0x and
+// hexadecimal digits, and nothing else, are that integer, given from -32768 to 32767. An empty item other than the last
+// and an item without a decimal digit are 0. The other items are unmeasured and get no value, so that a reader does not
+// show a colour PICO-8 may not set: a fraction, binary, an exponent, a tab, a trailing space, a number out of that
+// range, an empty last item.
+function splitItems(text: string, separator: string): { start: number, end: number, value?: number }[] {
+  const parts = text.split(separator);
+  let start = 0;
+  return parts.map((part, k) => {
+    const item = { start, end: start + part.length };
+    start = item.end + separator.length;
+    const number = /^ *(-?)(?:([0-9]+)|0[xX]([0-9a-fA-F]+))$/.exec(part);
+    if (number) {
+      const [ , minus, decimal, hex ] = number;
+      const size = decimal !== undefined ? parseInt(decimal, 10) : parseInt(hex, 16);
+      // Not -size, which is -0 for 0.
+      const value = minus ? 0 - size : size;
+      return value >= -32768 && value <= 32767 ? { ...item, value } : item;
+    }
+    return (part === '' && k === parts.length - 1) || /[0-9]/.test(part) ? item : { ...item, value: 0 };
+  });
 }
 
 // Parentheses add no node. A minus and its number on either side of an #include line give no value: the range of the two
