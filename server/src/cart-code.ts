@@ -233,9 +233,15 @@ function palArg(arg: Expression, last: boolean, at: Place): Arg {
 }
 
 // Whether all of the node's text is in the call's file, with no #include line in it. The reader replaces the whole range
-// of a table argument, which would otherwise leave text in another file or take the line in, as for a minus (valueOf).
+// of a table argument, which would otherwise leave text in another file or take the line in.
 function inOneFile(node: ASTNode, at: Place): boolean {
-  return node.loc!.start.filename === at.file && !node.elsewhere && !at.notPasted.some(({ loc }) => boundsContain(node.loc!, loc!));
+  return node.loc!.start.filename === at.file && inItsFile(node, at.notPasted);
+}
+
+// Whether all of the node's text is in the file it starts in, with no #include line in it. elsewhere marks a node that
+// runs into another file or holds the line of a file pasted in, and notPasted holds the lines of the files that are not.
+function inItsFile(node: ASTNode, notPasted: IncludeStatement[]): boolean {
+  return !node.elsewhere && !notPasted.some(({ loc }) => boundsContain(node.loc!, loc!));
 }
 
 // The items as written. pal's own reading of keys and values, such as a key taken & 15 (m5 §2), is the reader's to apply.
@@ -260,8 +266,7 @@ function valueOf(arg: Expression, notPasted: IncludeStatement[]): number | undef
   if (arg.type === 'NumericLiteral') {
     return pico8Number(arg.value);
   }
-  if (arg.type === 'UnaryExpression' && arg.operator === '-' && arg.argument.type === 'NumericLiteral' && !arg.elsewhere
-    && !notPasted.some(({ loc }) => boundsContain(arg.loc!, loc!))) {
+  if (arg.type === 'UnaryExpression' && arg.operator === '-' && arg.argument.type === 'NumericLiteral' && inItsFile(arg, notPasted)) {
     // The minus negates the 32 bits and wraps (m2 q2).
     return (-(pico8Number(arg.argument.value) * 65536) | 0) / 65536;
   }

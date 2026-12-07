@@ -178,6 +178,8 @@ describe('the pal calls of a cart\'s code', () => {
       [[ '1', '129', '1' ], [ '2', '-3', '1' ], [ '5', '131.5', '1' ], [ '_', '_', '1' ], [ '1', '_', '1' ], [ '_', '_', '1' ]]);
     assert.deepStrictEqual(palArgs('pal(1,f()) pal(f()) pal(1,2,o:p()) pal(t,g"1") pal{1} function h(...) pal(1,...) end'),
       [[ '1', '_...' ], [ '_...' ], [ '1', '2', '_...' ], [ '_', '_...' ], [ '{1=1}' ], [ '1', '_...' ]]);
+    // Lua passes on a call's values wherever its text is, also in an included file.
+    assert.deepStrictEqual(palArgs('pal(1,\n#include a.lua\n)', { 'a.lua': 'f()' }), [[ '1', '_...' ]]);
     // The nine calls of apiVersion 1 get no new field.
     assert.deepStrictEqual(read('spr({1},f()) sfx"1" map{}').calls.map(call => call.args.map(arg => Object.keys(arg))),
       [[[ 'range' ], [ 'range' ]], [[ 'range' ]], [[ 'range' ]]]);
