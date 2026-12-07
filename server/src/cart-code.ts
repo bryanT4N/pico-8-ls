@@ -14,14 +14,15 @@ import { rangeOf } from './ranges';
 // What other extensions learn of a cart's code: the calls of the nine API functions that take a sprite, a map cell, a
 // sound or a music pattern, and of pal, which sets a palette, as f(...), f"..." and f{...}. An argument that is a
 // literal number, with one minus and any parentheses, has the value PICO-8 reads from it (m2 q2). A string or a table
-// has none: PICO-8 reads a string as the number it holds, or else 0 (m2 q5), and not every string has been measured.
-// The nine read a table as 0 (m2 q5), while pal takes a table's items as the colours it sets (m5 §2), so only the
-// arguments of pal carry the items of a table, or of the table split makes of a string literal (m5 §4). A call is
-// certain when its name is sure to reach PICO-8's function: nothing in the code assigns the name, and for sfx, music
-// and map, which are globals, the call is under no local _ENV and the code does not refer to its global _ENV. The other
-// six are locals of the cart's main function, which _ENV does not reach (m2 q1), and pal, like spr, is not looked up
-// through _ENV (m5 §4). split is a global as those three are (m5 §4), and an argument is read as a call of PICO-8's
-// split only where the name split is certain by their rule.
+// has none: a value is a literal number's, as in apiVersion 1, though PICO-8 reads a string as the number it holds,
+// or else 0 (m2 q5). The nine read a table as 0 (m2 q5), while pal takes a table's items as the colours it sets
+// (m5 §2), so only the arguments of pal carry the items of a table, or of the table split makes of a string literal
+// with a separator of one character, each item read as tonum reads it (m5 §5). A call is certain when its name is sure
+// to reach PICO-8's function: nothing in the code assigns the name, and for sfx, music and map, which are globals, the
+// call is under no local _ENV and the code does not refer to its global _ENV. The other six are locals of the cart's
+// main function, which _ENV does not reach (m2 q1), and pal, like spr, is not looked up through _ENV (m5 §4). split is
+// a global as those three are (m5 §4), and an argument is read as a call of PICO-8's split only where the name split
+// is certain by their rule.
 
 export type CallName = 'sfx' | 'music' | 'spr' | 'sspr' | 'fget' | 'fset' | 'mget' | 'mset' | 'map' | 'pal';
 // An item of a table constructor given to pal, in the order written. positional: an item without a key, whose key is
@@ -65,6 +66,12 @@ const GLOBALS: readonly string[] = [ 'sfx', 'music', 'map' ];
 // integer part (m2 q2).
 export function pico8Number(value: number): number {
   return (Math.trunc(value * 65536) | 0) / 65536;
+}
+
+// A minus negates the 32 bits of the number after it and wraps, in the code (m2 q2) and in a text tonum reads (m5 §5),
+// so that -32769 is 32767 and -0 is 0.
+function negated(value: number): number {
+  return (-(value * 65536) | 0) / 65536;
 }
 
 type Found = { name: CallName, node: CallExpression | StringCallExpression | TableCallExpression, base: Identifier, args: Expression[] };
@@ -285,11 +292,11 @@ function tableItems(table: TableConstructorExpression, at: Place): TableItem[] {
   return items;
 }
 
-// The forms of PICO-8's split that m5 §4 measured, split"s" and split(s, sep), and split(s), which is split"s" written
-// with parentheses; s is a string literal and sep one of one character other than a decimal digit. With a number as sep
-// split cuts the string into groups of that many characters, as the manual says, and PICO-8 takes a numeric string
-// where it expects a number (m5 §4), so a digit as sep may be read as a number, which is not measured. With false as a
-// third argument split keeps the items strings, which pal was measured reading for decimal items only.
+// The forms of PICO-8's split that are read: split"s", split(s), split(s, sep) and split(s, sep, convert), where s is a
+// string literal, sep one of one character, which separates whatever it is, a digit too, and convert true or false.
+// With false split keeps the items strings, which pal reads as it reads the numbers split makes of them (m5 §5). With
+// a number as sep split cuts the string into groups of that many characters (m5 §5); a palette is unlikely to be
+// written so, and that form is not read.
 // The lexer keeps a string's value and not where each character of it is written, so an item's range is its text only
 // where the string is on one line and written as its value; an escape, a \z or the line break Lua skips after [[ makes
 // each item's range the whole string.
@@ -297,11 +304,12 @@ function splitOf(arg: Expression, at: Place): Split | undefined {
   if (arg.type !== 'StringCallExpression' && arg.type !== 'CallExpression') {
     return undefined;
   }
-  const strings = argumentsOf(arg);
-  const [ string, separator ] = strings;
+  const given = argumentsOf(arg);
+  const [ string, separator, convert ] = given;
   if (arg.base.type !== 'Identifier' || arg.base.name !== 'split' || at.reach(arg.base, true) !== true || !inOneFile(arg, at)
-    || strings.length === 0 || strings.length > 2 || string.type !== 'StringLiteral'
-    || (separator && (separator.type !== 'StringLiteral' || separator.value.length !== 1 || /[0-9]/.test(separator.value)))) {
+    || given.length === 0 || given.length > 3 || string.type !== 'StringLiteral'
+    || (separator && (separator.type !== 'StringLiteral' || separator.value.length !== 1))
+    || (convert && convert.type !== 'BooleanLiteral')) {
     return undefined;
   }
   const { raw, value, loc } = string;
@@ -321,30 +329,54 @@ function splitOf(arg: Expression, at: Place): Split | undefined {
 }
 
 // The texts between the separators, the last included, with their offsets in the text and the number pal gets from
-// each by a rule drawn from the items m5 §4 measured (decimal, hex, a minus, a leading space, an empty item between two
-// others, and the letter a). Leading spaces are skipped first; then an optional minus and decimal digits, or 0x or 0X
-// and hexadecimal digits, and nothing else, are that integer, given from -32768 to 32767. An item without a decimal
-// digit is 0, an empty one too, but for a last item with no character other than spaces, tabs and line breaks: m5 §4
-// does not tell whether split or tonum skips them, so it may be an empty last item, which is unmeasured. The items
-// outside the rule are unmeasured and get no value, so that a reader does not show a colour PICO-8 may not set: a
-// fraction, binary, an exponent, a tab, a trailing space, a number out of that range, such a last item.
+// each: the number tonum reads from it, or 0 where tonum reads none (m5 §5). Every item counts, so a list that ends
+// with a separator and a line break sets one colour more, to 0. tonum skips spaces, tabs, line feeds and carriage
+// returns around the number, which is one + or - or none, then decimal digits with an optional point and an optional
+// exponent, or 0x or 0X and hexadecimal digits with an optional point, or 0b or 0B and binary digits with an optional
+// point, with a digit at least; the number is read into 16.16 and negated as a literal of the code is. Anything else is
+// 0: an empty item, one of blanks, a blank inside, two signs, a letter. Two kinds of item have no value, as PICO-8's
+// reading of them is not measured, so that a reader does not show a colour PICO-8 may not set: one that holds a
+// character other than ASCII's that print, a tab, a line feed and a carriage return, and a decimal number with an
+// exponent whose size reaches 32768, where 1e400 gave 0 and no rule is drawn from one case.
 function splitItems(text: string, separator: string): { start: number, end: number, value?: number }[] {
-  const parts = text.split(separator);
   let start = 0;
-  return parts.map((part, k) => {
+  return text.split(separator).map(part => {
     const item = { start, end: start + part.length };
     start = item.end + separator.length;
-    const unspaced = part.replace(/^ +/, '');
-    const number = /^(-?)(?:([0-9]+)|0[xX]([0-9a-fA-F]+))$/.exec(unspaced);
-    if (number) {
-      const [ , minus, decimal, hex ] = number;
-      const size = decimal !== undefined ? parseInt(decimal, 10) : parseInt(hex, 16);
-      // Not -size, which is -0 for 0.
-      const value = minus ? 0 - size : size;
-      return value >= -32768 && value <= 32767 ? { ...item, value } : item;
-    }
-    return (k === parts.length - 1 && /^[ \t\r\n]*$/.test(part)) || /[0-9]/.test(unspaced) ? item : { ...item, value: 0 };
+    const value = itemValue(part);
+    return value === undefined ? item : { ...item, value };
   });
+}
+
+const BLANKS = /^[ \t\n\r]+|[ \t\n\r]+$/g;
+const NUMBER = /^([+-]?)(?:0[xX]([0-9a-fA-F]*\.?[0-9a-fA-F]*)|0[bB]([01]*\.?[01]*)|([0-9]*\.?[0-9]*)([eE][+-]?[0-9]+)?)$/;
+const MEASURED = /^[ -~\t\n\r]*$/;
+
+// An item's value by the rule of splitItems.
+function itemValue(item: string): number | undefined {
+  if (!MEASURED.test(item)) {
+    return undefined;
+  }
+  const number = NUMBER.exec(item.replace(BLANKS, ''));
+  if (!number) {
+    return 0;
+  }
+  const [ , sign, hex, binary, decimal, exponent ] = number;
+  const digits = hex ?? binary ?? decimal;
+  if (digits === '' || digits === '.') {
+    return 0;
+  }
+  const size = hex !== undefined ? digitsValue(hex, 16) : binary !== undefined ? digitsValue(binary, 2) : parseFloat(decimal + (exponent ?? ''));
+  if (exponent !== undefined && size >= 32768) {
+    return undefined;
+  }
+  return sign === '-' ? negated(pico8Number(size)) : pico8Number(size);
+}
+
+// Hexadecimal or binary digits with an optional point, which parseInt does not read.
+function digitsValue(digits: string, base: number): number {
+  const [ whole, fraction = '' ] = digits.split('.');
+  return (whole === '' ? 0 : parseInt(whole, base)) + (fraction === '' ? 0 : parseInt(fraction, base) / base ** fraction.length);
 }
 
 // Parentheses add no node. A minus and its number on either side of an #include line give no value: the range of the two
@@ -354,8 +386,7 @@ function valueOf(arg: Expression, notPasted: IncludeStatement[]): number | undef
     return pico8Number(arg.value);
   }
   if (arg.type === 'UnaryExpression' && arg.operator === '-' && arg.argument.type === 'NumericLiteral' && inItsFile(arg, notPasted)) {
-    // The minus negates the 32 bits and wraps (m2 q2).
-    return (-(pico8Number(arg.argument.value) * 65536) | 0) / 65536;
+    return negated(pico8Number(arg.argument.value));
   }
   return undefined;
 }

@@ -217,20 +217,58 @@ describe('the pal calls of a cart\'s code', () => {
       + 'pal(split"1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,140",1)\npal(split"129,132,131,4,5,6,7,3,137,9,11,133,13,128,10",1)'), [
       [ 'split[,](129,130,-3,4,0,5)', '1' ], [ 'split[;](1,130,3)', '1' ], [ 'split[,](0,131)', '1' ],
       [ 'split[,](1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,140)', '1' ], [ 'split[,](129,132,131,4,5,6,7,3,137,9,11,133,13,128,10)', '1' ]]);
-    // With false, split gives strings, and m5 §4 measured pal reading them for decimal items only.
-    assert.deepStrictEqual(palArgs('pal(split("129,130",",",false),1)'), [[ '_', '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(split("129,130",",",false),1)'), [[ 'split[,](129,130)', '1' ]]);
   });
 
-  it('reads a split item of a form m5 §4 did not measure by the rule drawn from those it did, and gives no value where PICO-8\'s reading of it is not known', () => {
+  it('reads a split item in hex of either case, with blanks, a sign, leading zeros, a fraction, binary digits or an exponent, wraps it into 16.16, and gives 0 to one that is no number, a last one of blanks or nothing too', () => {
+    // m5 §5.
     assert.deepStrictEqual(palArgs('pal(split"0xff,0X1F,-0x10, -2,007,-32768,32767, ,-,abc",1)\n'
       + 'pal(split"4 ,1.5,0b11,1e3,0x,12a,--1,\t1,32768,0xffff,-32769",1) pal(split"1,2,",1) pal(split"",1)'), [
-      [ 'split[,](255,31,-16,-2,7,-32768,32767,0,0,0)', '1' ], [ 'split[,](_,_,_,_,_,_,_,_,_,_,_)', '1' ],
-      [ 'split[,](1,2,_)', '1' ], [ 'split[,](_)', '1' ]]);
-    // A last item of spaces, tabs and line breaks only may be an empty last item, as m5 §4 does not tell whether split or
-    // tonum skips them; a list that ends with a separator and a line break has one.
-    assert.deepStrictEqual(palArgs('pal(split"1, ",1) pal(split" ",1)'), [[ 'split[,](1,_)', '1' ], [ 'split[,](_)', '1' ]]);
+      [ 'split[,](255,31,-16,-2,7,-32768,32767,0,0,0)', '1' ], [ 'split[,](4,1.5,3,1000,0,0,0,1,-32768,-1,32767)', '1' ],
+      [ 'split[,](1,2,0)', '1' ], [ 'split[,](0)', '1' ]]);
+    // Blanks around an item are skipped, so an item of spaces, tabs or line breaks only is 0, as an empty one is: a list
+    // that ends with a separator and a line break sets one colour more.
+    assert.deepStrictEqual(palArgs('pal(split"1, ",1) pal(split" ",1)'), [[ 'split[,](1,0)', '1' ], [ 'split[,](0)', '1' ]]);
     assert.deepStrictEqual(palArgs('pal(split"1,2,\t",1) pal(split[[\n129,130,\n]],1) pal(split"1,\\r",1)'),
-      [[ 'split[,](1,2,_)', '1' ], [ 'split[,](129,130,_)', '1' ], [ 'split[,](1,_)', '1' ]]);
+      [[ 'split[,](1,2,0)', '1' ], [ 'split[,](129,130,0)', '1' ], [ 'split[,](1,0)', '1' ]]);
+  });
+
+  it('reads each item of a split string as tonum does: blanks around it, a sign, a point, an exponent, hex and binary', () => {
+    // m5 §5.
+    assert.deepStrictEqual(palArgs('pal(split" 129 ,\\t130\\t,+131,-3",1) pal(split"129.5,129.,.5,-0.5,0x81.8,0x.8,0b1.1,0b.1",1)\n'
+      + 'pal(split"1e2,1E2,1e+2,1.5e1,5.e1,.5e1,5e-1,3e4",1) pal(split"0x8A,0X81,0x1e2,+0x10,-0x10,0b10000001,0B11,007",1)\n'
+      + 'pal(split"32768,-32769,65536,0xffff,0x10000,0.00001,-0",1)'), [
+      [ 'split[,](129,130,131,-3)', '1' ], [ 'split[,](129.5,129,0.5,-0.5,129.5,0.5,1.5,0.5)', '1' ],
+      [ 'split[,](100,100,100,15,50,5,0.5,30000)', '1' ], [ 'split[,](138,129,482,16,-16,129,3,7)', '1' ],
+      [ 'split[,](-32768,32767,0,-1,0,0,0)', '1' ]]);
+    // A list written over lines of its own: the line breaks around an item are blanks.
+    assert.deepStrictEqual(palArgs('pal(split[[\n129,\n130\n]],1)'), [[ 'split[,](129,130)', '1' ]]);
+  });
+
+  it('gives 0 to an item that tonum does not read, the last one included', () => {
+    // m5 §5: pal takes what is not a number as 0, and every item counts.
+    const zeros = (count: number) => `split[,](${Array(count).fill(0).join(',')})`;
+    assert.deepStrictEqual(palArgs('pal(split"1 29,- 129,+ 1,1e 2,0x 81,--1,-+1,1e,e2,1e+,1e2.5,1.2.3,.,+,-",1)\n'
+      + 'pal(split"0x,0b,0b2,0x1G,0x-1,0x8.8.8,0x1p4,0x1.8p1,0x1e+2,0b101e1,1_29,12a,00x81,inf,nan,nil,true,a",1)'),
+    [[ zeros(15), '1' ], [ zeros(18), '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(split"129,130,",1) pal(split"129, ",1) pal(split"",1) pal(split" ",1) pal(split"129,130,\\t",1)\n'
+      + 'pal(split[[\n129,130,\n]],1)'), [
+      [ 'split[,](129,130,0)', '1' ], [ 'split[,](129,0)', '1' ], [ 'split[,](0)', '1' ], [ 'split[,](0)', '1' ], [ 'split[,](129,130,0)', '1' ],
+      [ 'split[,](129,130,0)', '1' ]]);
+  });
+
+  it('gives an item no value only where its reading is not measured: a character outside those measured, an exponent that reaches 32768', () => {
+    // m5 §5: 1e400 gave 0, and no rule is drawn from one case.
+    assert.deepStrictEqual(palArgs('pal(split"1e5,4e4,1e400,-4e4",1) pal(split"12\\v,\\1281,130",1)'),
+      [[ 'split[,](_,_,_,_)', '1' ], [ 'split[,](_,_,130)', '1' ]]);
+  });
+
+  it('reads a split with a digit as its separator and with true or false as its third argument, and no other third argument', () => {
+    // m5 §5.
+    assert.deepStrictEqual(palArgs('pal(split("1295131","5"),1) pal(split("129,130",",",false),1) pal(split("0x81,a",",",true),1)\n'
+      + 'pal(split("129131",3),1) pal(split("1,2",",",x),1) pal(split("1,2",",",0),1) pal(split("1,2",",",false,1),1)'), [
+      [ 'split[5](129,131)', '1' ], [ 'split[,](129,130)', '1' ], [ 'split[,](129,0)', '1' ],
+      [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ]]);
   });
 
   it('gives each item of a split string its place in the string, or the whole string where the string\'s text is not its value', () => {
@@ -245,7 +283,7 @@ describe('the pal calls of a cart\'s code', () => {
     assert.deepStrictEqual(read('x=1\npal(split"7,8",1)').calls[0].args[0].split?.items,
       [{ range: at(4, 10, 11), value: 7 }, { range: at(4, 12, 13), value: 8 }]);
     const twoLines = { start: { line: 3, character: 9 }, end: { line: 4, character: 3 } };
-    assert.deepStrictEqual(read('pal(split[[1,\n2]],1)').calls[0].args[0].split?.items, [{ range: twoLines, value: 1 }, { range: twoLines }]);
+    assert.deepStrictEqual(read('pal(split[[1,\n2]],1)').calls[0].args[0].split?.items, [{ range: twoLines, value: 1 }, { range: twoLines, value: 2 }]);
     // An escape, and a long string that starts with a line break, which Lua skips.
     const escaped = 'pal(split"1\\x2c2",1)';
     assert.deepStrictEqual(read(escaped).calls[0].args[0].split?.items.map(item => [ item.value, textOf(escaped, item.range) ]),
@@ -270,8 +308,8 @@ describe('the pal calls of a cart\'s code', () => {
       [[ '_', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]],
       [[ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ]],
     ]);
-    // A digit as the separator may be read as a number, with which split cuts the string into groups.
-    assert.deepStrictEqual(palArgs('pal(split("10203","0"),1)'), [[ '_', '1' ]]);
+    // A digit separates as any other character does (m5 §5).
+    assert.deepStrictEqual(palArgs('pal(split("10203","0"),1)'), [[ 'split[0](1,2,3)', '1' ]]);
     // split gives one value, so a split as the last argument does not spread.
     assert.deepStrictEqual([ marks('do local _ENV={} pal(split"1",1) end'), palArgs('pal(split"1,2")') ], [[ 'pal' ], [[ 'split[,](1,2)' ]]]);
     // A split that is not read is a call like any other, which may give more values.
