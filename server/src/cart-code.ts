@@ -122,8 +122,12 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
   const finder = new CallFinder();
   finder.visit(chunk);
   const stop = chunk.stopsReadingAt;
-  // A file pasted in twice is read twice, and its calls are the same text: one call, at its first reading.
-  const calls = new Map<string, Call>();
+  const calls: Call[] = [];
+  // A file pasted in twice is read twice, and a call that ends in it is the same text in each reading: one call, at its
+  // first reading. A pal call that runs out of the file goes on in the text after each of its #include lines, where its
+  // last arguments can differ, as p can be passed in one reading and not in the other, so each reading is a call of its
+  // own. The nine calls are listed once all the same, as apiVersion 1 lists them.
+  const merged = new Map<string, Call>();
   // The places of the readings whose name is a local's there.
   const locals = new Set<string>();
   for (const { name, node, base, args } of finder.found.sort((a, b) => order(a.node.loc!.start, b.node.loc!.start))) {
@@ -138,16 +142,22 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
     }
     const at: Place = { file: node.loc!.start.filename, notPasted, reach };
     const argsRead = args.map((arg, k) => name === 'pal' ? palArg(arg, k === args.length - 1, at) : argOf(arg, at));
-    const first = calls.get(place);
+    const call: Call = { name, file: at.file.fileURL, range: rangeOf(node.loc!), certain: reached, args: argsRead };
+    if (name === 'pal' && node.elsewhere) {
+      calls.push(call);
+      continue;
+    }
+    const first = merged.get(place);
     if (first) {
       first.certain &&= reached;
       // Where split is a local or under a local _ENV in one reading, it is not sure to be PICO-8's function.
       first.args = first.args.map((arg, k) => arg.split && !argsRead[k].split ? argsRead[k] : arg);
       continue;
     }
-    calls.set(place, { name, file: at.file.fileURL, range: rangeOf(node.loc!), certain: reached, args: argsRead });
+    merged.set(place, call);
+    calls.push(call);
   }
-  for (const [ place, call ] of calls) {
+  for (const [ place, call ] of merged) {
     if (locals.has(place)) {
       call.certain = false;
     }
@@ -169,7 +179,7 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
   }
   problems.sort((a, b) => order(a.at, b.at));
 
-  return { files, calls: [ ...calls.values() ], incomplete: problems.map(({ problem }) => problem) };
+  return { files, calls, incomplete: problems.map(({ problem }) => problem) };
 }
 
 // Every file of the cart has the cart among its carts, also where the includers that cartsOf goes by leave it out, as

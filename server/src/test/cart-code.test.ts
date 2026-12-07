@@ -270,6 +270,24 @@ describe('the pal calls of a cart\'s code', () => {
     assert.deepStrictEqual([ palArgs('#include a.lua\n#include a.lua', lib), palArgs('#include a.lua\ndo local split=print\n#include a.lua\nend', lib),
       palArgs('do local _ENV={}\n#include a.lua\nend\n#include a.lua', lib) ], [[[ 'split[,](1,2)', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]]]);
   });
+
+  it('lists each reading of a pal call that a file pasted in twice leaves open as a call of its own, as its last arguments differ', () => {
+    const twice = (end1: string, end2: string) => `#include a.lua\n${end1}\n#include a.lua\n${end2}`;
+    assert.deepStrictEqual([
+      palArgs(twice(')', ',1)'), { 'a.lua': 'pal(1,129' }), palArgs(twice(')', '+1)'), { 'a.lua': 'pal(1,129,0' }),
+      palArgs(twice(')', '1,129,1)'), { 'a.lua': 'pal(' }), palArgs(twice(')', ',1)'), { 'a.lua': 'pal({1,2}' }),
+    ], [
+      [[ '1', '129' ], [ '1', '129', '_' ]], [[ '1', '129', '0' ], [ '1', '129', '_' ]], [[], [ '_', '_', '_' ]],
+      [[ '{1=1,2=2}' ], [ '{1=1,2=2}', '_' ]],
+    ]);
+    // Both stand at the call's place in the file, each certain by its own reading, and a reading where pal is a local is
+    // left out as a local's call is.
+    assert.deepStrictEqual([ calls(twice(')', ',1)'), { 'a.lua': 'pal(1,129' }),
+      calls('#include a.lua\n)\ndo local pal=print\n#include a.lua\n,1)\nend', { 'a.lua': 'pal(1,129' }) ],
+    [[ 'a.lua 1:0 pal(1,129)', 'a.lua 1:0 pal(1,129,_)' ], [ 'a.lua 1:0 pal(1,129)' ]]);
+    // The nine calls of apiVersion 1 are listed once, as that version lists them.
+    assert.deepStrictEqual(calls(twice('2)', '3)'), { 'a.lua': 'spr(1,' }), [ 'a.lua 1:0 spr(1,_)' ]);
+  });
 });
 
 // The client and the server share no source, so the client's interface repeats the wire types and the request names.
