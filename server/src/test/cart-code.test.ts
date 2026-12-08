@@ -1,7 +1,8 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Call, collectCalls } from '../cart-code';
+import { Range } from 'vscode-languageserver/node';
+import { Arg, Call, collectCalls } from '../cart-code';
 import { analyzeCode } from '../parser/test/test-utils';
 
 const HEAD = 'pico-8 cartridge // http://www.pico-8.com\nversion 42\n__lua__\n';
@@ -18,6 +19,16 @@ const calls = (code: string, files?: Record<string, string>) => read(code, files
 const marks = (code: string, files?: Record<string, string>) => read(code, files).calls.map(call => call.name + (call.certain ? '' : '?'));
 const problems = (code: string, files?: Record<string, string>) => read(code, files).incomplete.map(item => item.kind === 'not-read' ? item.message
   : `${item.kind} ${name(item.file)} ${item.range.start.line + 1}:${item.range.start.character} ${item.kind === 'syntax-error' ? item.message : item.name}`);
+// The text of a range in one-line code.
+const textOf = (code: string, range: Range) => code.slice(range.start.character, range.end.character);
+// An argument of a pal call as its value; its table as {…} of [k]=v for a literal key, k=v for a place and [_]=v for
+// another key, _ for no value; its split as split[separator](values); or _ for none of these; then ... when it spreads.
+const shownArg = (arg: Arg) => (arg.value !== undefined ? `${arg.value}`
+  : arg.table ? `{${arg.table.map(item => `${item.positional ? item.key : `[${item.key ?? '_'}]`}=${item.value ?? '_'}`).join(',')}}`
+    : arg.split ? `split[${arg.split.separator}](${arg.split.items.map(item => item.value ?? '_').join(',')})` : '_')
+  + (arg.spreads ? '...' : '');
+const palArgs = (code: string, files?: Record<string, string>) => read(code, files).calls.filter(call => call.name === 'pal')
+  .map(call => call.args.map(shownArg));
 
 describe('the calls of a cart\'s code', () => {
   it('collects the nine calls whose base is a bare name, in the forms f(...), f"..." and f{...}', () => {
@@ -151,6 +162,192 @@ describe('the calls of a cart\'s code', () => {
   });
 });
 
+describe('the pal calls of a cart\'s code', () => {
+  it('reports pal calls, which only a local named pal leaves out and only a write to the name makes uncertain, as for spr', () => {
+    // m5 §4: _ENV does not reach pal, and a local named pal hides it.
+    assert.deepStrictEqual([
+      marks('pal(1,129,1) pal{1} pal"1" pal()'),
+      marks('do local _ENV={} pal(1,129,1) end\nfunction f(_ENV) pal(2,130,1) end\nx=_ENV'),
+      marks('local pal=print pal(1,129,1)\nfunction g(pal) pal(2) end'),
+      marks('pal(1,129,1)\nfunction pal() end'), marks('pal(1,129,1)\npal+=1'),
+    ], [[ 'pal', 'pal', 'pal', 'pal' ], [ 'pal', 'pal' ], [], [ 'pal?' ], [ 'pal?' ]]);
+  });
+
+  it('gives pal\'s arguments as the other calls give theirs, and marks a last argument that is a call or ... outside parentheses', () => {
+    assert.deepStrictEqual(palArgs('pal(1,129,1) pal(2,-3,1) pal(5,131.5,1) pal(c,"131",1) pal(1,(f()),1) pal(t,f(),1)'),
+      [[ '1', '129', '1' ], [ '2', '-3', '1' ], [ '5', '131.5', '1' ], [ '_', '_', '1' ], [ '1', '_', '1' ], [ '_', '_', '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(1,f()) pal(f()) pal(1,2,o:p()) pal(t,g"1") pal{1} function h(...) pal(1,...) end'),
+      [[ '1', '_...' ], [ '_...' ], [ '1', '2', '_...' ], [ '_', '_...' ], [ '{1=1}' ], [ '1', '_...' ]]);
+    // Parentheses keep only the first value, and a call with a table as its argument gives all of its values.
+    assert.deepStrictEqual(palArgs('pal(1,(f())) function h(...) pal(1,(...)) end pal(1,f{})'), [[ '1', '_' ], [ '1', '_' ], [ '1', '_...' ]]);
+    // Lua passes on a call's values wherever its text is, also in an included file.
+    assert.deepStrictEqual(palArgs('pal(1,\n#include a.lua\n)', { 'a.lua': 'f()' }), [[ '1', '_...' ]]);
+    // The nine calls of apiVersion 1 get no new field.
+    assert.deepStrictEqual(read('spr({1},f()) sfx"1" map{}').calls.map(call => call.args.map(arg => Object.keys(arg))),
+      [[[ 'range' ], [ 'range' ]], [[ 'range' ]], [[ 'range' ]]]);
+  });
+
+  it('gives the items of a table given to pal, each with its place or literal [k] as its key, and its value', () => {
+    // m5 §2 and §4.
+    const places = (values: number[]) => values.map((value, k) => `${k + 1}=${value}`).join(',');
+    assert.deepStrictEqual(palArgs('pal({[0]=128,129,130},1) pal({1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,140},1) pal({[3]=131,[20]=5},1)\n'
+      + 'pal({129,130}) pal({[0]=128,[1]=129,130},1) pal({129,130},1,7)'), [
+      [ '{[0]=128,1=129,2=130}', '1' ], [ `{${places([ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 140 ])}}`, '1' ],
+      [ '{[3]=131,[20]=5}', '1' ], [ '{1=129,2=130}' ], [ '{[0]=128,[1]=129,1=130}', '1' ], [ '{1=129,2=130}', '1', '7' ]]);
+    // A key or value that is not a literal number has none, and a positional item keeps its place.
+    assert.deepStrictEqual(palArgs('pal({[-1]=2,[(3)]=-(4),[0x10]=5,[i]=6,x=7,["8"]=9,c,"11",{12},f()},1)'),
+      [[ '{[-1]=2,[3]=-4,[16]=5,[_]=6,[_]=7,[_]=9,1=_,2=_,3=_,4=_}', '1' ]]);
+    const code = 'pal({ [0]=(128), 129 ; x=7 },1)';
+    const [ table ] = read(code).calls[0].args;
+    assert.deepStrictEqual([ textOf(code, table.range), table.table?.map(item => textOf(code, item.range)) ],
+      [ '{ [0]=(128), 129 ; x=7 }', [ '128', '129', '7' ]]);
+  });
+
+  it('gives a table as not literal when its text is not all in the call\'s file or holds an #include line', () => {
+    // The Toolbox replaces the whole argument, which must not take an #include line in.
+    assert.deepStrictEqual([ palArgs('pal({1,\n#include a.lua\n},1)', { 'a.lua': '2,' }), palArgs('pal({1,\n#include nope.lua\n2},1)') ],
+      [[[ '_', '1' ]], [[ '_', '1' ]]]);
+    // A table in another file than the call has its ranges in that file, not in the call's.
+    assert.deepStrictEqual(palArgs('pal(\n#include a.lua\n,1)', { 'a.lua': '{1,2}' }), [[ '_', '1' ]]);
+  });
+
+  it('reads a split string given to pal as PICO-8 0.2.7 does: hex, a leading space and a minus, an empty item or one without a digit as 0, another separator', () => {
+    // m5 §4, and m5 §2 for the third line.
+    assert.deepStrictEqual(palArgs('pal(split"129,0x82,-3, 4,,5",1) pal(split("1;130;3",";"),1) pal(split"a,131",1)\n'
+      + 'pal(split"1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,140",1)\npal(split"129,132,131,4,5,6,7,3,137,9,11,133,13,128,10",1)'), [
+      [ 'split[,](129,130,-3,4,0,5)', '1' ], [ 'split[;](1,130,3)', '1' ], [ 'split[,](0,131)', '1' ],
+      [ 'split[,](1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,140)', '1' ], [ 'split[,](129,132,131,4,5,6,7,3,137,9,11,133,13,128,10)', '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(split("129,130",",",false),1)'), [[ 'split[,](129,130)', '1' ]]);
+  });
+
+  it('reads a split item in hex of either case, with blanks, a sign, leading zeros, a fraction, binary digits or an exponent, wraps it into 16.16, and gives 0 to one that is no number, a last one of blanks or nothing too', () => {
+    // m5 §5.
+    assert.deepStrictEqual(palArgs('pal(split"0xff,0X1F,-0x10, -2,007,-32768,32767, ,-,abc",1)\n'
+      + 'pal(split"4 ,1.5,0b11,1e3,0x,12a,--1,\t1,32768,0xffff,-32769",1) pal(split"1,2,",1) pal(split"",1)'), [
+      [ 'split[,](255,31,-16,-2,7,-32768,32767,0,0,0)', '1' ], [ 'split[,](4,1.5,3,1000,0,0,0,1,-32768,-1,32767)', '1' ],
+      [ 'split[,](1,2,0)', '1' ], [ 'split[,](0)', '1' ]]);
+    // Blanks around an item are skipped, so an item of spaces, tabs or line breaks only is 0, as an empty one is: a list
+    // that ends with a separator and a line break sets one colour more.
+    assert.deepStrictEqual(palArgs('pal(split"1, ",1) pal(split" ",1)'), [[ 'split[,](1,0)', '1' ], [ 'split[,](0)', '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(split"1,2,\t",1) pal(split[[\n129,130,\n]],1) pal(split"1,\\r",1)'),
+      [[ 'split[,](1,2,0)', '1' ], [ 'split[,](129,130,0)', '1' ], [ 'split[,](1,0)', '1' ]]);
+  });
+
+  it('reads each item of a split string as tonum does: blanks around it, a sign, a point, an exponent, hex and binary', () => {
+    // m5 §5.
+    assert.deepStrictEqual(palArgs('pal(split" 129 ,\\t130\\t,+131,-3",1) pal(split"129.5,129.,.5,-0.5,0x81.8,0x.8,0b1.1,0b.1",1)\n'
+      + 'pal(split"1e2,1E2,1e+2,1.5e1,5.e1,.5e1,5e-1,3e4",1) pal(split"0x8A,0X81,0x1e2,+0x10,-0x10,0b10000001,0B11,007",1)\n'
+      + 'pal(split"32768,-32769,65536,0xffff,0x10000,0.00001,-0",1)'), [
+      [ 'split[,](129,130,131,-3)', '1' ], [ 'split[,](129.5,129,0.5,-0.5,129.5,0.5,1.5,0.5)', '1' ],
+      [ 'split[,](100,100,100,15,50,5,0.5,30000)', '1' ], [ 'split[,](138,129,482,16,-16,129,3,7)', '1' ],
+      [ 'split[,](-32768,32767,0,-1,0,0,0)', '1' ]]);
+    // A list written over lines of its own: the line breaks around an item are blanks.
+    assert.deepStrictEqual(palArgs('pal(split[[\n129,\n130\n]],1)'), [[ 'split[,](129,130)', '1' ]]);
+  });
+
+  it('gives 0 to an item that tonum does not read, the last one included', () => {
+    // m5 §5: pal takes what is not a number as 0, and every item counts.
+    const zeros = (count: number) => `split[,](${Array(count).fill(0).join(',')})`;
+    assert.deepStrictEqual(palArgs('pal(split"1 29,- 129,+ 1,1e 2,0x 81,--1,-+1,1e,e2,1e+,1e2.5,1.2.3,.,+,-",1)\n'
+      + 'pal(split"0x,0b,0b2,0x1G,0x-1,0x8.8.8,0x1p4,0x1.8p1,0x1e+2,0b101e1,1_29,12a,00x81,inf,nan,nil,true,a",1)'),
+    [[ zeros(15), '1' ], [ zeros(18), '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(split"129,130,",1) pal(split"129, ",1) pal(split"",1) pal(split" ",1) pal(split"129,130,\\t",1)\n'
+      + 'pal(split[[\n129,130,\n]],1)'), [
+      [ 'split[,](129,130,0)', '1' ], [ 'split[,](129,0)', '1' ], [ 'split[,](0)', '1' ], [ 'split[,](0)', '1' ], [ 'split[,](129,130,0)', '1' ],
+      [ 'split[,](129,130,0)', '1' ]]);
+  });
+
+  it('wraps a number written with an exponent as any other, and gives an item no value only where it holds a character outside those measured or a number past what a double holds without loss', () => {
+    // m5 §5: an exponent scales the exact decimal, and 1e400, which PICO-8 reads as 0, is past what a double holds.
+    assert.deepStrictEqual(palArgs('pal(split"1e5,4e4,-4e4,3.2768e4,1e10,1.1e1,0.0001e4,40000e-1",1)'),
+      [[ 'split[,](-31072,-25536,25536,-32768,-7168,11,1,4000)', '1' ]]);
+    assert.deepStrictEqual(palArgs('pal(split"1e400,1e11,1234567890123456,0x12345678901234,12\\v,\\1281,130",1)'),
+      [[ 'split[,](_,_,_,_,_,_,130)', '1' ]]);
+  });
+
+  it('reads a split with a digit as its separator and with true or false as its third argument, and no other third argument', () => {
+    // m5 §5.
+    assert.deepStrictEqual(palArgs('pal(split("1295131","5"),1) pal(split("129,130",",",false),1) pal(split("0x81,a",",",true),1)\n'
+      + 'pal(split("129131",3),1) pal(split("1,2",",",x),1) pal(split("1,2",",",0),1) pal(split("1,2",",",false,1),1)'), [
+      [ 'split[5](129,131)', '1' ], [ 'split[,](129,130)', '1' ], [ 'split[,](129,0)', '1' ],
+      [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ]]);
+  });
+
+  it('gives each item of a split string its place in the string, or the whole string where the string\'s text is not its value', () => {
+    const code = 'pal(split"129,0x82,-3, 4,,5",1) pal(split([[1;2]],";"),1)';
+    const [ first, second ] = read(code).calls.map(call => call.args[0]);
+    assert.deepStrictEqual([ textOf(code, first.range), first.split?.items.map(item => textOf(code, item.range)),
+      textOf(code, second.range), second.split?.items.map(item => textOf(code, item.range)) ],
+    [ 'split"129,0x82,-3, 4,,5"', [ '129', '0x82', '-3', ' 4', '', '5' ], 'split([[1;2]],";")', [ '1', '2' ]]);
+    // An item's place, its line too; and a string on two lines gives the whole string, also where its text is its value,
+    // as with LF line breaks.
+    const at = (line: number, from: number, to: number) => ({ start: { line, character: from }, end: { line, character: to } });
+    assert.deepStrictEqual(read('x=1\npal(split"7,8",1)').calls[0].args[0].split?.items,
+      [{ range: at(4, 10, 11), value: 7 }, { range: at(4, 12, 13), value: 8 }]);
+    const twoLines = { start: { line: 3, character: 9 }, end: { line: 4, character: 3 } };
+    assert.deepStrictEqual(read('pal(split[[1,\n2]],1)').calls[0].args[0].split?.items, [{ range: twoLines, value: 1 }, { range: twoLines, value: 2 }]);
+    // An escape, and a long string that starts with a line break, which Lua skips.
+    const escaped = 'pal(split"1\\x2c2",1)';
+    assert.deepStrictEqual(read(escaped).calls[0].args[0].split?.items.map(item => [ item.value, textOf(escaped, item.range) ]),
+      [[ 1, '"1\\x2c2"' ], [ 2, '"1\\x2c2"' ]]);
+    const whole = { start: { line: 3, character: 9 }, end: { line: 4, character: 5 } };
+    assert.deepStrictEqual(read('pal(split[[\n1,2]],1)').calls[0].args[0].split?.items, [{ range: whole, value: 1 }, { range: whole, value: 2 }]);
+    // A long bracket of a level above 0, whose delimiters are longer.
+    const level = 'pal(split[=[1,2]=],1)';
+    assert.deepStrictEqual(read(level).calls[0].args[0].split?.items.map(item => textOf(level, item.range)), [ '1', '2' ]);
+  });
+
+  it('reads only PICO-8\'s split, by the rule of sfx, on a string literal with a one-character separator, and else gives the argument as not literal', () => {
+    // m5 §4: split is a global, which a local _ENV hides, while pal stays PICO-8's there.
+    assert.deepStrictEqual([
+      palArgs('pal(split"1",1) pal(split("1"),1) pal(split(("1;2"),";"),1)'),
+      palArgs('local split=split pal(split"1",1)'), palArgs('do local _ENV={} pal(split"1",1) end'),
+      palArgs('pal(split"1",1)\nx=_ENV'), palArgs('pal(split"1",1)\nfunction split() end'),
+      palArgs('pal(split("12",1),1) pal(split("1",""),1) pal(split("1",",,"),1) pal(split(s),1) pal(split("1",sep),1) pal(split"1"..x,1) pal(o.split"1",1)\n'
+        + 'pal(split(),1)'),
+    ], [
+      [[ 'split[,](1)', '1' ], [ 'split[,](1)', '1' ], [ 'split[;](1,2)', '1' ]],
+      [[ '_', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]],
+      [[ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ], [ '_', '1' ]],
+    ]);
+    // A digit separates as any other character does (m5 §5).
+    assert.deepStrictEqual(palArgs('pal(split("10203","0"),1)'), [[ 'split[0](1,2,3)', '1' ]]);
+    // So does a character of one byte that the lexer holds as two UTF-16 units, as it holds byte 130.
+    assert.deepStrictEqual(palArgs('pal(split("1\\1302","\\130"),1)'), [[ 'split[\u{1f431}](1,2)', '1' ]]);
+    // split gives one value, so a split as the last argument does not spread.
+    assert.deepStrictEqual([ marks('do local _ENV={} pal(split"1",1) end'), palArgs('pal(split"1,2")') ], [[ 'pal' ], [[ 'split[,](1,2)' ]]]);
+    // A split that is not read is a call like any other, which may give more values.
+    assert.deepStrictEqual([ palArgs('pal(1,split(s))'), palArgs('local split=f pal(1,split"1")') ], [[[ '1', '_...' ]], [[ '1', '_...' ]]]);
+  });
+
+  it('gives a split as not literal when its text is not all in the call\'s file, and where a reading of a file pasted in twice has another split', () => {
+    assert.deepStrictEqual([ palArgs('pal(split(\n#include a.lua\n),1)', { 'a.lua': '"1,2"' }), palArgs('pal(split(\n#include nope.lua\n"1"),1)') ],
+      [[[ '_', '1' ]], [[ '_', '1' ]]]);
+    assert.deepStrictEqual(palArgs('pal(\n#include a.lua\n,1)', { 'a.lua': 'split"1,2"' }), [[ '_', '1' ]]);
+    const lib = { 'a.lua': 'pal(split"1,2",1)\n' };
+    assert.deepStrictEqual([ palArgs('#include a.lua\n#include a.lua', lib), palArgs('#include a.lua\ndo local split=print\n#include a.lua\nend', lib),
+      palArgs('do local _ENV={}\n#include a.lua\nend\n#include a.lua', lib) ], [[[ 'split[,](1,2)', '1' ]], [[ '_', '1' ]], [[ '_', '1' ]]]);
+  });
+
+  it('lists each reading of a pal call that a file pasted in twice leaves open as a call of its own, as its last arguments differ', () => {
+    const twice = (end1: string, end2: string) => `#include a.lua\n${end1}\n#include a.lua\n${end2}`;
+    assert.deepStrictEqual([
+      palArgs(twice(')', ',1)'), { 'a.lua': 'pal(1,129' }), palArgs(twice(')', '+1)'), { 'a.lua': 'pal(1,129,0' }),
+      palArgs(twice(')', '1,129,1)'), { 'a.lua': 'pal(' }), palArgs(twice(')', ',1)'), { 'a.lua': 'pal({1,2}' }),
+    ], [
+      [[ '1', '129' ], [ '1', '129', '_' ]], [[ '1', '129', '0' ], [ '1', '129', '_' ]], [[], [ '_', '_', '_' ]],
+      [[ '{1=1,2=2}' ], [ '{1=1,2=2}', '_' ]],
+    ]);
+    // Both stand at the call's place in the file, each certain by its own reading, and a reading where pal is a local is
+    // left out as a local's call is.
+    assert.deepStrictEqual([ calls(twice(')', ',1)'), { 'a.lua': 'pal(1,129' }),
+      calls('#include a.lua\n)\ndo local pal=print\n#include a.lua\n,1)\nend', { 'a.lua': 'pal(1,129' }) ],
+    [[ 'a.lua 1:0 pal(1,129)', 'a.lua 1:0 pal(1,129,_)' ], [ 'a.lua 1:0 pal(1,129)' ]]);
+    // The nine calls of apiVersion 1 are listed once, as that version lists them.
+    assert.deepStrictEqual(calls(twice('2)', '3)'), { 'a.lua': 'spr(1,' }), [ 'a.lua 1:0 spr(1,_)' ]);
+  });
+});
+
 // The client and the server share no source, so the client's interface repeats the wire types and the request names.
 describe('the interface the client exports', () => {
   const source = (file: string) => fs.readFileSync(path.join(__dirname, '../../..', file), 'utf8').replace(/\r\n/g, '\n');
@@ -159,6 +356,7 @@ describe('the interface the client exports', () => {
     const wireTypes = (text: string) => /^export type CallName [\s\S]*?^export interface CartCode .*$/m.exec(text)?.[0];
     const client = source('client/src/api.ts');
     assert.ok(wireTypes(client));
+    assert.deepStrictEqual(client.match(/apiVersion: \d+/g), [ 'apiVersion: 2', 'apiVersion: 2' ]);
     assert.strictEqual(wireTypes(client), wireTypes(source('server/src/cart-code.ts')));
     const sent = client.match(/(?<=request<[^>]*>\(')[^']+/g);
     assert.strictEqual(sent?.length, 2);

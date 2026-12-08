@@ -2,6 +2,12 @@
 
 This file lists the main changes in each version of PICO-8 Lua Language Server (PICO-8-LS), in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions 0.1.0 to 0.7.1 were built locally and not published. Version 0.8.0 is the first version published to the Visual Studio Marketplace. Version 0.1.0 starts from PICO-8 LS 0.8.0, whose history is in the [PICO-8 LS changelog](https://github.com/japhib/pico8-ls/blob/master/CHANGELOG.md).
 
+## 0.8.3
+
+### Added
+
+- The interface for other extensions, now of version 2, also gives the calls of `pal` in a cart's code. For a table given to `pal` it gives each item's key and value, and for a `split` string each item's value as PICO-8 0.2.7 reads it, each with its place in the code. The calls that version 1 gives are given as before.
+
 ## 0.8.2
 
 ### Added

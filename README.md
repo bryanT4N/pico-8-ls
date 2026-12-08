@@ -14,7 +14,7 @@ PICO-8 Lua Language Server (PICO-8-LS) is a Visual Studio Code extension with a 
 - Folding of functions, blocks, long comments, `-->8` tabs, `#region` markers and cart sections.
 - `#include` of `.lua` files, of other carts and of single tabs of other carts.
 - Snippets for `function`, `if`, `for` and `while`, and for the glyphs of PICO-8's font, such as `p8-heart` for ♥.
-- An interface through which other extensions, such as PICO-8 Toolbox, can ask PICO-8-LS for the calls of `sfx`, `music`, `spr`, `sspr`, `fget`, `fset`, `mget`, `mset` and `map` in a cart's code, with the values of their literal numbers, and for the carts that include a file.
+- An interface through which other extensions, such as PICO-8 Toolbox, can ask PICO-8-LS for the calls of `sfx`, `music`, `spr`, `sspr`, `fget`, `fset`, `mget`, `mset`, `map` and `pal` in a cart's code, with the values of their literal numbers and the items of a table or `split` string given to `pal`, and for the carts that include a file.
 
 ## Errors
 
