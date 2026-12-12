@@ -25,9 +25,9 @@ import { rangeOf } from './ranges';
 // literal true, false or nil (m6 Call 1). A call is certain when its name is sure to reach PICO-8's function: nothing
 // in the code assigns the name, and for sfx, music and map, which are globals, the call is under no local _ENV and the
 // code does not refer to its global _ENV. The other six are locals of the cart's main function, which _ENV does not
-// reach (m2 q1), and pal, like spr, is not looked up through _ENV (m5 §4). palt is taken to be as pal, which no probe
-// has measured. split is a global as those three are (m5 §4), and an argument is read as a call of PICO-8's split only
-// where the name split is certain by their rule.
+// reach (m2 q1), and pal, like spr, is not looked up through _ENV (m5 §4). palt is taken to be as pal; no probe has
+// measured palt under _ENV. split is a global as those three are (m5 §4), and an argument is read as a call of
+// PICO-8's split only where the name split is certain by their rule.
 
 export type CallName = 'sfx' | 'music' | 'spr' | 'sspr' | 'fget' | 'fset' | 'mget' | 'mset' | 'map' | 'pal' | 'palt';
 // An item of a table constructor given to pal, in the order written. positional: an item without a key, whose key is
@@ -65,7 +65,8 @@ export interface CartCode { complete: boolean; incomplete: Incomplete[]; files: 
 export interface CartRead { files: string[]; calls: Call[]; incomplete: Incomplete[] }
 
 const NAMES: readonly string[] = [ 'sfx', 'music', 'spr', 'sspr', 'fget', 'fset', 'mget', 'mset', 'map', 'pal', 'palt' ];
-// The calls whose name is a global of the cart, which _ENV reaches. pal, like spr, is not one (m5 §4), nor is palt.
+// The calls whose name is a global of the cart, which _ENV reaches. pal, like spr, is not one (m5 §4); palt is taken to
+// be as pal (m6 design 2.3), unmeasured.
 const GLOBALS: readonly string[] = [ 'sfx', 'music', 'map' ];
 
 // PICO-8 reads a number into 32 bits, 16 of them for the fraction: it cuts the fraction's bits past those and wraps the

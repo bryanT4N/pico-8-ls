@@ -14,7 +14,7 @@ PICO-8 Lua Language Server（PICO-8-LS）是一个 Visual Studio Code 扩展，�
 - 折叠函数、代码块、长注释、`-->8` 标签页、`#region` 标记和卡带的各个段。
 - 用 `#include` 包含 `.lua` 文件、其他卡带，或其他卡带的单个标签页。
 - `function`、`if`、`for` 和 `while` 的代码片段，以及 PICO-8 字体中字形的代码片段，例如用 `p8-heart` 输入 ♥。
-- 供其他扩展（例如 PICO-8 Toolbox）使用的接口：它们可以向 PICO-8-LS 询问卡带代码中 `sfx`、`music`、`spr`、`sspr`、`fget`、`fset`、`mget`、`mset`、`map`、`pal` 和 `palt` 的调用，连同其中字面数字的值和传给 `pal` 的表或 `split` 字符串中的各项、传给 `palt` 的字面值 `true`、`false` 和 `nil`，以及包含某个文件的卡带。
+- 供其他扩展（例如 PICO-8 Toolbox）使用的接口：它们可以向 PICO-8-LS 询问卡带代码中 `sfx`、`music`、`spr`、`sspr`、`fget`、`fset`、`mget`、`mset`、`map`、`pal` 和 `palt` 的调用，连同其中字面数字的值、传给 `pal` 的表或 `split` 字符串中的各项以及传给 `palt` 的字面值 `true`、`false` 和 `nil`，也可以询问包含某个文件的卡带。
 
 ## 错误
 
