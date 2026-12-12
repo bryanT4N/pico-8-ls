@@ -13,19 +13,24 @@ import { ASTVisitor } from './parser/visitor';
 import { rangeOf } from './ranges';
 
 // What other extensions learn of a cart's code: the calls of the nine API functions that take a sprite, a map cell, a
-// sound or a music pattern, and of pal, which sets a palette, as f(...), f"..." and f{...}. An argument that is a
-// literal number, with one minus and any parentheses, has the value PICO-8 reads from it (m2 q2). A string or a table
-// has none: a value is a literal number's, as in apiVersion 1, though PICO-8 reads a string as the number it holds,
-// or else 0 (m2 q5). The nine read a table as 0 (m2 q5), while pal takes a table's items as the colours it sets
+// sound or a music pattern, of pal, which sets a palette, and of palt, which sets the transparent colours, as f(...),
+// f"..." and f{...}. Version 1 of the interface, in PICO-8-LS 0.8.2, gives the nine; version 2, in 0.8.3, adds pal;
+// version 3, in 0.8.4, adds palt, and each version gives the calls of the earlier ones as they give them. An argument
+// that is a literal number, with one minus and any parentheses, has the value PICO-8 reads from it (m2 q2). A string or
+// a table has none: a value is a literal number's, as in apiVersion 1, though PICO-8 reads a string as the number it
+// holds, or else 0 (m2 q5). The nine read a table as 0 (m2 q5), while pal takes a table's items as the colours it sets
 // (m5 §2), so only the arguments of pal carry the items of a table, or of the table split makes of a string literal
-// with a separator of one character, each item read as tonum reads it (m5 §5). A call is certain when its name is sure
-// to reach PICO-8's function: nothing in the code assigns the name, and for sfx, music and map, which are globals, the
-// call is under no local _ENV and the code does not refer to its global _ENV. The other six are locals of the cart's
-// main function, which _ENV does not reach (m2 q1), and pal, like spr, is not looked up through _ENV (m5 §4). split is
-// a global as those three are (m5 §4), and an argument is read as a call of PICO-8's split only where the name split
-// is certain by their rule.
+// with a separator of one character, each item read as tonum reads it (m5 §5). palt makes a colour transparent where
+// its second argument is anything but false or nil (m6-palt), so only the arguments of palt carry a truth, that of the
+// literal true, false or nil (m6 Call 1). A call is certain when its name is sure to reach PICO-8's function: nothing
+// in the code assigns the name, and for sfx, music and map, which are globals, the call is under no local _ENV and the
+// code does not refer to its global _ENV. The other six are locals of the cart's main function, which _ENV does not
+// reach (m2 q1), and pal, like spr, is not looked up through _ENV (m5 §4). palt is likewise not looked up through
+// _ENV: under local _ENV={}, palt(14,true) runs and makes colour 14 transparent, measured on PICO-8 0.2.7
+// headless (m6). split is a global as those three are (m5 §4), and an argument is read as a call of
+// PICO-8's split only where the name split is certain by their rule.
 
-export type CallName = 'sfx' | 'music' | 'spr' | 'sspr' | 'fget' | 'fset' | 'mget' | 'mset' | 'map' | 'pal';
+export type CallName = 'sfx' | 'music' | 'spr' | 'sspr' | 'fget' | 'fset' | 'mget' | 'mset' | 'map' | 'pal' | 'palt';
 // An item of a table constructor given to pal, in the order written. positional: an item without a key, whose key is
 // its place among such items, from 1. Otherwise key is the value of a [k] whose k is a literal number, as an argument's
 // value, and is absent for name = v and any other key. range and value: those of the item's value, as an argument's.
@@ -36,14 +41,15 @@ export interface TableItem { positional: boolean; key?: number; range: Range; va
 export interface SplitItem { range: Range; value?: number }
 // separator: the one character between the items.
 export interface Split { separator: string; items: SplitItem[] }
-// Only the arguments of pal have table, split and spreads, and at most one of value, table and split. table: the
+// Only the arguments of palt have truth: true for the literal true, false for the literal false or nil, which palt reads
+// alike. Only the arguments of pal have table, split and spreads, and at most one of value, table and split. table: the
 // argument is a table constructor. split: it is a call of PICO-8's split on a string literal. spreads: it is the last
 // argument and a call or ... outside parentheses, other than such a split, whose values Lua passes on, so that the
 // arguments after it may be present.
-export interface Arg { range: Range; value?: number; table?: TableItem[]; split?: Split; spreads?: true }
+export interface Arg { range: Range; value?: number; truth?: boolean; table?: TableItem[]; split?: Split; spreads?: true }
 // range: the call, or its part in file for a call that runs from one file into another. args: the arguments as written,
 // in order, each without its outer parentheses. An argument whose text is not all in file, or holds an #include line,
-// has no value, table or split, and its range is in the file it starts in.
+// has no value, truth, table or split, and its range is in the file it starts in.
 export interface Call { name: CallName; file: string; range: Range; certain: boolean; args: Arg[] }
 // syntax-error: the calls given are among those that end before it, and some of these can be missing, as the calls of the
 // statement it is in. missing-include: the file's calls are not given. not-read: the cart has no code to give.
@@ -59,8 +65,9 @@ export interface CartCode { complete: boolean; incomplete: Incomplete[]; files: 
 // One parse, before the versions and carts of its files.
 export interface CartRead { files: string[]; calls: Call[]; incomplete: Incomplete[] }
 
-const NAMES: readonly string[] = [ 'sfx', 'music', 'spr', 'sspr', 'fget', 'fset', 'mget', 'mset', 'map', 'pal' ];
-// The calls whose name is a global of the cart, which _ENV reaches. pal, like spr, is not one (m5 §4).
+const NAMES: readonly string[] = [ 'sfx', 'music', 'spr', 'sspr', 'fget', 'fset', 'mget', 'mset', 'map', 'pal', 'palt' ];
+// The calls whose name is a global of the cart, which _ENV reaches. pal, like spr, is not one (m5 §4); palt is likewise
+// not one, measured on PICO-8 0.2.7 headless (m6).
 const GLOBALS: readonly string[] = [ 'sfx', 'music', 'map' ];
 
 // PICO-8 reads a number into 32 bits, 16 of them for the fraction: it cuts the fraction's bits past those and wraps the
@@ -138,9 +145,10 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
   const stop = chunk.stopsReadingAt;
   const calls: Call[] = [];
   // A file pasted in twice is read twice, and a call that ends in it is the same text in each reading: one call, at its
-  // first reading. A pal call that runs out of the file goes on in the text after each of its #include lines, where its
-  // last arguments can differ, as p can be passed in one reading and not in the other, so each reading is a call of its
-  // own. The nine calls are listed once all the same, as apiVersion 1 lists them.
+  // first reading. A pal or palt call that runs out of the file goes on in the text after each of its #include lines,
+  // where its last arguments can differ, as p can be passed in one reading and not in the other, so each reading is a
+  // call of its own; palt is read as pal is (m6 design 2.3). The nine calls are listed once all the same, as apiVersion 1
+  // lists them.
   const merged = new Map<string, Call>();
   // The places of the readings whose name is a local's there.
   const locals = new Set<string>();
@@ -155,9 +163,10 @@ export function collectCalls(chunk: Chunk, analysis: Analysis): CartRead {
       continue;
     }
     const at: Place = { file: node.loc!.start.filename, notPasted, reach };
-    const argsRead = args.map((arg, k) => name === 'pal' ? palArg(arg, k === args.length - 1, at) : argOf(arg, at));
+    const argsRead = args.map((arg, k) => name === 'pal' ? palArg(arg, k === args.length - 1, at)
+      : name === 'palt' ? paltArg(arg, at) : argOf(arg, at));
     const call: Call = { name, file: at.file.fileURL, range: rangeOf(node.loc!), certain: reached, args: argsRead };
-    if (name === 'pal' && node.elsewhere) {
+    if ((name === 'pal' || name === 'palt') && node.elsewhere) {
       calls.push(call);
       continue;
     }
@@ -263,6 +272,16 @@ function palArg(arg: Expression, last: boolean, at: Place): Arg {
   const spreads = last && !arg.parens && (arg.type === 'CallExpression' || arg.type === 'StringCallExpression'
     || arg.type === 'TableCallExpression' || arg.type === 'VarargLiteral');
   return spreads ? { ...plain, spreads: true } : plain;
+}
+
+// palt makes a colour transparent where its second argument is anything but false or nil (m6-palt). A literal is one
+// token, which holds no #include line, so it needs only to start in the call's file, as argOf asks of a value.
+function paltArg(arg: Expression, at: Place): Arg {
+  const plain = argOf(arg, at);
+  if (arg.loc!.start.filename !== at.file) {
+    return plain;
+  }
+  return arg.type === 'BooleanLiteral' ? { ...plain, truth: arg.value } : arg.type === 'NilLiteral' ? { ...plain, truth: false } : plain;
 }
 
 // Whether all of the node's text is in the call's file, with no #include line in it. The reader replaces the whole range
