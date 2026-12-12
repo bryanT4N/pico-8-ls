@@ -12,9 +12,9 @@ const read = (code: string, files: Record<string, string> = {}) => {
   return collectCalls(chunk, analysis);
 };
 // A call as its file, its line counted from 1 as the errors count it, its column, its name with ? when it is not certain,
-// and its arguments' values, _ for one without a value.
+// and its arguments' values or truths, _ for one with neither.
 const show = (call: Call) => `${name(call.file)} ${call.range.start.line + 1}:${call.range.start.character} ${call.name}${call.certain ? '' : '?'}`
-  + `(${call.args.map(arg => arg.value ?? '_').join(',')})`;
+  + `(${call.args.map(arg => arg.value ?? arg.truth ?? '_').join(',')})`;
 const calls = (code: string, files?: Record<string, string>) => read(code, files).calls.map(show);
 const marks = (code: string, files?: Record<string, string>) => read(code, files).calls.map(call => call.name + (call.certain ? '' : '?'));
 const problems = (code: string, files?: Record<string, string>) => read(code, files).incomplete.map(item => item.kind === 'not-read' ? item.message
@@ -29,6 +29,9 @@ const shownArg = (arg: Arg) => (arg.value !== undefined ? `${arg.value}`
   + (arg.spreads ? '...' : '');
 const palArgs = (code: string, files?: Record<string, string>) => read(code, files).calls.filter(call => call.name === 'pal')
   .map(call => call.args.map(shownArg));
+// The arguments of each palt call, each as its value, its truth or _ for neither.
+const paltArgs = (code: string, files?: Record<string, string>) => read(code, files).calls.filter(call => call.name === 'palt')
+  .map(call => call.args.map(arg => arg.value ?? arg.truth ?? '_'));
 
 describe('the calls of a cart\'s code', () => {
   it('collects the nine calls whose base is a bare name, in the forms f(...), f"..." and f{...}', () => {
@@ -348,6 +351,44 @@ describe('the pal calls of a cart\'s code', () => {
   });
 });
 
+describe('the palt calls of a cart\'s code', () => {
+  it('reports palt calls with their places, certain as spr\'s are also under a local _ENV, with the values of literal numbers and the truths of literal true, false and nil', () => {
+    // m6-palt: palt makes a colour transparent where its second argument is anything but false or nil, so the two read alike.
+    assert.deepStrictEqual(calls('palt(14,true) palt(3,false) palt(3,nil) palt(3,0)\npalt(-1) palt(0x8000) palt() palt(c,t) palt("14",true)\n'
+      + 'do local _ENV={} function f() palt(3,true) sfx(1) end end\nfunction g(_ENV) palt(3,true) end'), [
+      'main_test_file 4:0 palt(14,true)', 'main_test_file 4:14 palt(3,false)', 'main_test_file 4:28 palt(3,false)', 'main_test_file 4:40 palt(3,0)',
+      'main_test_file 5:0 palt(-1)', 'main_test_file 5:9 palt(-32768)', 'main_test_file 5:22 palt()', 'main_test_file 5:29 palt(_,_)',
+      'main_test_file 5:39 palt(_,true)', 'main_test_file 6:30 palt(3,true)', 'main_test_file 6:43 sfx?(1)', 'main_test_file 7:17 palt(3,true)' ]);
+  });
+
+  it('leaves out a palt call whose name is a local and marks it uncertain where the code writes the name, as for spr', () => {
+    assert.deepStrictEqual([ marks('local palt=print palt(1)\nfunction h(palt) palt(2) end'), marks('palt(1)\nfunction palt() end'), marks('palt(1)\npalt=nil') ],
+      [[], [ 'palt?' ], [ 'palt?' ]]);
+  });
+
+  it('gives a truth to a literal true, false or nil without its parentheses, and none to another argument or one not in the call\'s file', () => {
+    assert.deepStrictEqual(paltArgs('palt(3,(true)) palt((3),(nil)) palt(3,{}) palt(3,"") palt(3,not nil) palt(true) palt(nil,false) palt"14" palt{}'),
+      [[ 3, true ], [ 3, false ], [ 3, '_' ], [ 3, '_' ], [ 3, '_' ], [ true ], [ false, false ], [ '_' ], [ '_' ]]);
+    assert.deepStrictEqual([ paltArgs('palt(3,\n#include a.lua\n)', { 'a.lua': 'true' }), paltArgs('palt(\n#include a.lua\n,nil)', { 'a.lua': 'false' }) ],
+      [[[ 3, '_' ]], [[ '_', false ]]]);
+    assert.deepStrictEqual(read('palt(14,true)').calls[0].args.map(arg => Object.keys(arg)), [[ 'range', 'value' ], [ 'range', 'truth' ]]);
+  });
+
+  it('gives a truth to no argument of another call', () => {
+    assert.deepStrictEqual(read('spr(true) pal(1,nil) sfx(false)').calls.map(call => call.args.map(arg => Object.keys(arg))),
+      [[[ 'range' ]], [[ 'range', 'value' ], [ 'range' ]], [[ 'range' ]]]);
+  });
+
+  it('lists a palt call of a file pasted in twice once, certain only where every reading is, and each reading of one that runs out of the file as a call of its own, as pal\'s', () => {
+    // m6 design 2.3: palt is read as pal is. The readings of palt(3 below are palt(3) and palt(3,true), whose true is not in
+    // the call's file; listed once, as its first reading, the call would read as setting all 16 colours.
+    const lib = { 'a.lua': 'palt(3,true)\n' };
+    assert.deepStrictEqual([ calls('#include a.lua\n#include a.lua', lib), calls('#include a.lua\ndo local palt=print\n#include a.lua\nend', lib),
+      calls('#include a.lua\n)\n#include a.lua\n,true)', { 'a.lua': 'palt(3' }) ],
+    [[ 'a.lua 1:0 palt(3,true)' ], [ 'a.lua 1:0 palt?(3,true)' ], [ 'a.lua 1:0 palt(3)', 'a.lua 1:0 palt(3,_)' ]]);
+  });
+});
+
 // The client and the server share no source, so the client's interface repeats the wire types and the request names.
 describe('the interface the client exports', () => {
   const source = (file: string) => fs.readFileSync(path.join(__dirname, '../../..', file), 'utf8').replace(/\r\n/g, '\n');
@@ -356,7 +397,7 @@ describe('the interface the client exports', () => {
     const wireTypes = (text: string) => /^export type CallName [\s\S]*?^export interface CartCode .*$/m.exec(text)?.[0];
     const client = source('client/src/api.ts');
     assert.ok(wireTypes(client));
-    assert.deepStrictEqual(client.match(/apiVersion: \d+/g), [ 'apiVersion: 2', 'apiVersion: 2' ]);
+    assert.deepStrictEqual(client.match(/apiVersion: \d+/g), [ 'apiVersion: 3', 'apiVersion: 3' ]);
     assert.strictEqual(wireTypes(client), wireTypes(source('server/src/cart-code.ts')));
     const sent = client.match(/(?<=request<[^>]*>\(')[^']+/g);
     assert.strictEqual(sent?.length, 2);
