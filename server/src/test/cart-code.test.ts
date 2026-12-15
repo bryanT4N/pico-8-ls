@@ -42,6 +42,10 @@ describe('the calls of a cart\'s code', () => {
       'main_test_file 4:74 map(0,32)', 'main_test_file 5:0 sfx(_)', 'main_test_file 5:7 sfx(_)', 'main_test_file 5:41 sfx()' ]);
   });
 
+  it('collects the calls among the values of an assignment past its targets, which Lua evaluates too', () => {
+    assert.deepStrictEqual(calls('x = 1, spr(2)\nlocal a = 1, sfx(3)'), [ 'main_test_file 4:7 spr(2)', 'main_test_file 5:13 sfx(3)' ]);
+  });
+
   it('gives the value PICO-8 reads from a literal number: 16.16, wrapped, its fraction cut, with one minus and any parentheses', () => {
     // m2 q2, and the oracle's 4.num.big for 99999.
     const table: [string, number][] = [

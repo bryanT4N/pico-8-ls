@@ -100,6 +100,12 @@ describe('outline', () => {
       lines('_update() [Function]', '  <anonymous function>(e) [Function]', '    speed [Variable]'));
     });
 
+    it('lists a function among the values of an assignment past its targets as it lists a callback, with its locals', () => {
+      assert.strictEqual(outlineOf(lines('function _update()', '  local x = 1, function(e)', '    local speed = 1', '  end', 'end')),
+        lines('_update() [Function]', '  x [Variable]', '  <anonymous function>(e) [Function]', '    speed [Variable]'));
+      assert.strictEqual(outlineOf(lines('x = 1, function()', '  local q = 2', 'end')), lines('x [Variable]', '<anonymous function>() [Function]', '  q [Variable]'));
+    });
+
     it('lists callbacks in a variable\'s value under the variable', () => {
       const { symbols } = parse(lines('local player = new_player {', '  on_damaged = function()', '    sfx(1)', '  end,', '}',
         'enemy = make_enemy({ update = function(self)', '  self.x += 1', 'end })', 'local a = { cb = foo { f = function() end } }',

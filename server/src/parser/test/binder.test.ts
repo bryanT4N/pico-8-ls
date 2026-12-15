@@ -23,6 +23,18 @@ describe('binder', () => {
     eq(at(3, 12), at(1, 6));
   });
 
+  it('reads the outer x among the values of local x = 1, x and local x = x, x, past the names as before them', () => {
+    const past = probe(analyzeCode(lines('local x = 1', 'function f()', '  local x = 1, x', 'end')));
+    eq(past.kind(3, 15), 'local x');
+    eq(past.at(3, 15), past.at(1, 6));
+    const both = probe(analyzeCode(lines('local x = 1', 'function f()', '  local x = x, x', 'end')));
+    eq(both.at(3, 12), both.at(1, 6));
+    eq(both.at(3, 15), both.at(1, 6));
+    const global = probe(analyzeCode(lines('x = 1', 'function f()', '  local x = 1, x', 'end')));
+    eq(global.kind(3, 15), 'global x');
+    eq(global.at(3, 15), global.at(1, 0));
+  });
+
   it('sees a local function in its own body, but not a local in its own initializer', () => {
     const { at, kind } = probe(analyzeCode(lines('function f()', '  local function fact(n) return n * fact(n - 1) end',
       '  local g = function(n) return g(n) end', 'end')));

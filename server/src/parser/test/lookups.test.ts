@@ -42,6 +42,13 @@ describe('Go to Definition and Find References', () => {
     deepStrictEqual(w(), []);
   });
 
+  it('finds a use among the values of an assignment past its targets, where the locals of a local statement are not yet visible', () => {
+    const { d, r, w } = probe(analyzeCode(lines('local v = 1', 'x = 2, v', 'local v = 3, v')));
+    deepStrictEqual(r(1, 6), [ 'main_test_file 1:6-1:7', 'main_test_file 2:7-2:8', 'main_test_file 3:13-3:14' ]);
+    deepStrictEqual(d(3, 13), [ 'main_test_file 1:6-1:7' ]);
+    deepStrictEqual(w(), []);
+  });
+
   it('goes to a parameter', () => {
     const setv = probe(analyzeCode('function setv(v, x, y)\n  v.x = x\n  v.y = y\nend'));
     deepStrictEqual(setv.d(1, 17), [ 'main_test_file 1:17-1:18' ]);
@@ -465,6 +472,16 @@ describe('undefined variable warnings', () => {
 
   it('warns about an undefined value', () => {
     deepStrictEqual(warnings('a = b'), [ 'main_test_file 1:4 undefined variable: b' ]);
+  });
+
+  it('warns about an undefined value among the values of an assignment past its targets', () => {
+    deepStrictEqual(warnings('x = 1, nowhere\nlocal y = 2, nowhere'),
+      [ 'main_test_file 1:7 undefined variable: nowhere', 'main_test_file 2:13 undefined variable: nowhere' ]);
+  });
+
+  it('warns about a local\'s own name among its values, past the names as before them, where nothing else defines it', () => {
+    deepStrictEqual([ warnings('local q = q'), warnings('local q = 1, q') ],
+      [[ 'main_test_file 1:10 undefined variable: q' ], [ 'main_test_file 1:13 undefined variable: q' ]]);
   });
 
   it('warns about an undefined value assigned to a field', () => {

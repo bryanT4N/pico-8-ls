@@ -175,6 +175,14 @@ end
     ]);
   });
 
+  it('creates folding ranges for the blocks of a function among the values of an assignment past its targets, as for one given as an argument', () => {
+    const fn = lines('function()', '  if a then', '    b()', '  end', 'end');
+    const ranges = [{ startLine: 0, endLine: 4 }, { startLine: 1, endLine: 2 }];
+    deepEquals(getFoldingRanges(`x = 1, ${fn}`), ranges);
+    deepEquals(getFoldingRanges(`local y = 1, ${fn}`), ranges);
+    deepEquals(getFoldingRanges(`f(1, ${fn})`), ranges);
+  });
+
   it('does not create folding ranges for single line blocks', () => {
     const code = 'if true then print("hello") end';
     const ranges = getFoldingRanges(code);
