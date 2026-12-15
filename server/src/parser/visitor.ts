@@ -225,6 +225,8 @@ export abstract class ASTVisitor<T> {
           this.visitNode(node.init[i]);
         }
       }
+      // Lua evaluates every value, also those past the last target, such as the call in x = 1, f().
+      this.visitAll(node.init.slice(node.variables.length));
       this.nodeStack.pop();
       break;
 
@@ -364,6 +366,9 @@ export abstract class ASTVisitor<T> {
           this.visitNode(node.init[i]);
         }
       }
+      // Lua evaluates every value here too, also those past the last name, with the statement on the node stack as for
+      // its other values.
+      this.visitAll(node.init.slice(node.variables.length));
       this.nodeStack.pop();
       break;
 

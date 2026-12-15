@@ -2,6 +2,12 @@
 
 This file lists the main changes in each version of PICO-8 Lua Language Server (PICO-8-LS), in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions 0.1.0 to 0.7.1 were built locally and not published. Version 0.8.0 is the first version published to the Visual Studio Marketplace. Version 0.1.0 starts from PICO-8 LS 0.8.0, whose history is in the [PICO-8 LS changelog](https://github.com/japhib/pico8-ls/blob/master/CHANGELOG.md).
 
+## 0.8.5
+
+### Fixed
+
+- In an assignment with more values than targets, such as `x = 1, spr(2)`, the values past the targets are read as PICO-8 runs them. Find References finds a name among them, a name among them that nothing defines gets its undefined-variable warning, a function among them is listed in the outline and folds, and the interface for other extensions gives a call among them.
+
 ## 0.8.4
 
 ### Added
