@@ -1,67 +1,56 @@
+<div align="center">
+
+<img src="img/icon.png" alt="" width="128">
+
 # PICO-8 Lua Language Server
 
-English | [简体中文](README.zh-CN.md)
+English ｜ [简体中文](README.zh-CN.md)
 
-PICO-8 Lua Language Server (PICO-8-LS) is a Visual Studio Code extension with a language server for the Lua dialect of PICO-8. It works on `.p8` carts and on the `.lua` files that belong to them. Its reference for valid code is PICO-8 0.2.7.
+[![VS Code 1.63+](https://img.shields.io/badge/VS_Code-1.63%2B-007ACC)](https://code.visualstudio.com/)
+[![license MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+</div>
+
+PICO-8 Lua Language Server (PICO-8-LS) is a Visual Studio Code extension for the Lua of PICO-8 carts. It reports errors where PICO-8 0.2.7 reports them, and gives `.p8` carts and the `.lua` files they include an outline, navigation, hover and completion.
+
+**[Install from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=bryanT4N.pico-8-ls)**
 
 ## Features
 
-- Syntax highlighting of every section of a cart: `__lua__`, the data sections from `__gfx__` to `__music__`, `__change_mask__` and `__meta:`.
-- Errors that follow PICO-8 0.2.7, and warnings for undefined variables.
-- An outline of definitions, in which table members are grouped under their table. Breadcrumbs and sticky scroll show the same outline.
-- Go to Definition, Find References, hover with doc comments, completion and parameter hints. Find References, hover, completion and parameter hints also cover PICO-8's API.
-- Go to Symbol in Workspace.
+- Errors as PICO-8 0.2.7 reports them. The first error is marked at the exact token where PICO-8 stops parsing.
+- Checks of PICO-8's limits on tokens, characters, local variables, upvalues and nesting.
+- Warnings for undefined variables.
+- An outline of definitions, with table members grouped under their table, also shown in breadcrumbs and sticky scroll.
+- Go to Definition, Find References, hover with doc comments, completion and parameter hints, also for PICO-8's API.
+- `#include` of `.lua` files, of other carts and of single tabs of other carts, whose code is read as part of the cart, as in PICO-8.
+- Syntax highlighting of every section of a cart, the data sections included.
 - Folding of functions, blocks, long comments, `-->8` tabs, `#region` markers and cart sections.
-- `#include` of `.lua` files, of other carts and of single tabs of other carts.
-- Snippets for `function`, `if`, `for` and `while`, and for the glyphs of PICO-8's font, such as `p8-heart` for ♥.
-- An interface through which other extensions, such as PICO-8 Toolbox, can ask PICO-8-LS for the calls of `sfx`, `music`, `spr`, `sspr`, `fget`, `fset`, `mget`, `mset`, `map`, `pal` and `palt` in a cart's code, with the values of their literal numbers, the items of a table or `split` string given to `pal` and the literal `true`, `false` and `nil` given to `palt`, and for the carts that include a file.
+- Snippets for the glyphs of PICO-8's font, such as `p8-heart` for ♥.
+- Works with [PICO-8 Toolbox](https://marketplace.visualstudio.com/items?itemName=bryanT4N.pico-8-toolbox), which reads the calls in a cart's code through PICO-8-LS.
 
-## Errors
+## Getting started
 
-Before PICO-8 compiles a cart's code, it checks, in this order, that the `.p8` file is a cart, that the code is not longer than PICO-8 loads, that each `#include` file can be pasted in and that the code with those files is not longer than PICO-8 runs, and that the code has no more than 8,192 tokens. It reports the first check that fails. PICO-8-LS reports these errors too, and when a file has more problems than `pico-8-ls.maxNumberOfProblems`, it keeps these errors first, in that order. Of the errors in the code itself, PICO-8-LS marks the first at the token where PICO-8 stops reading. PICO-8 itself names the line on which the statement with the error begins, so the two lines can differ. Errors after that one may be less exact. While a cart has an error, its undefined-variable warnings are not shown. They are not shown either for a cart that refers to its global table `_ENV`, for example to create globals from a string, because such a cart can define globals that the analysis cannot see. Where `_ENV` is a local variable, a parameter or a loop variable, a name that no local declares is a field of that table, so it gets no undefined-variable warning, and an assignment to it does not define a global. Go to Definition, hover, completion, Find References and parameter hints still take such a name as the global of that name, since tables used this way often inherit their globals through `__index`.
+1. Install PICO-8-LS from the Extensions view of VS Code or from the Marketplace.
+2. Open a `.p8` cart. A `.lua` file is read as PICO-8 Lua when it lies in a folder with a `.p8` file, or below one, or when a cart includes it.
 
-PICO-8-LS checks these limits of PICO-8:
+The [manual](docs/manual.md) describes the errors, `#include`, large workspaces and the settings in full.
 
-- 200 levels of nested blocks and expressions;
-- 200 local variables in a function, and 141 at the top level of a cart;
-- 255 upvalues in a function;
-- 8,192 tokens in a cart;
-- 65,536 characters in a cart.
+## Requirements
 
-It does not check the register limit, which PICO-8 reports as "function or expression too complex", or a few rare cases that PICO-8 rejects.
-
-## `#include`
-
-An `#include` at the start of a line of a cart pastes the code of the named file in its place, as in PICO-8. Code can therefore run from one file into the other. `#include other.p8` includes the code of another cart, and `#include other.p8:2` includes only its tab 2, counting from 0 as PICO-8's editor does. An `#include` inside an included file is not followed, and it is reported as an error, as in PICO-8.
-
-## Which `.lua` files are PICO-8 Lua
-
-A `.lua` file is PICO-8 Lua when it is in a folder that holds a `.p8` file or in a folder below one. It is also PICO-8 Lua when a `.p8` file or another PICO-8 Lua file includes it. Other `.lua` files stay plain Lua. A language chosen for a file with Change Language Mode or `files.associations` is kept.
-
-General Lua extensions, such as Lua (sumneko.lua) and EmmyLua, also read these files, as standard Lua, and report PICO-8's additions to Lua, such as `+=` and `!=`, as errors. Disable them for PICO-8 workspaces with Disable (Workspace) in the Extensions view.
-
-## Large workspaces
-
-PICO-8-LS skips the files and folders that `files.exclude` hides. When the PICO-8 files of the workspace hold more than about 20 million characters, PICO-8-LS analyses only some of them. These are the open files, the files that include them, directly or through other files, and the files those include. Problems are then shown only for the open files, and a message says so once. To restore the features for the whole workspace, exclude large folders with `files.exclude`.
-
-## Settings
-
-| Setting | Default | Description |
-| --- | --- | --- |
-| `pico-8-ls.maxNumberOfProblems` | `100` | Sets the maximum number of problems shown for a file. |
-| `pico-8-ls.trace.server` | `off` | Logs the messages between VS Code and the language server, for debugging. |
-| `pico-8-ls.outline.showParameters` | `false` | Lists the parameters of each function in the outline, breadcrumbs, sticky scroll and Go to Symbol in Workspace. |
-| `pico-8-ls.outline.showLoopVariables` | `false` | Lists the variables of each `for` loop in the outline, breadcrumbs, sticky scroll and Go to Symbol in Workspace. |
-| `pico-8-ls.outline.showBlocks` | `false` | Groups the outline, breadcrumbs and sticky scroll by the blocks that hold their entries, such as `for` loops and `if` branches. |
+- VS Code 1.63 or later.
+- PICO-8 itself is not needed.
 
 ## Known issues
 
+- General Lua extensions, such as Lua (sumneko.lua) and EmmyLua, also read these files as standard Lua and report PICO-8's additions, such as `+=` and `!=`, as errors. Choose **Disable (Workspace)** for them in PICO-8 workspaces.
 - Formatting is turned off, because the formatter could change what code means.
-- While a renamed folder is being scanned, editing an open file can show a false warning for up to about a second.
+- In a workspace whose PICO-8 files hold more than about 20 million characters, only the open files and the files linked to them by `#include` are analysed. Hide large folders with `files.exclude` to analyse the rest.
+
+Report other problems on [GitHub Issues](https://github.com/bryanT4N/pico-8-ls/issues).
 
 ## Development
 
-Build and test with these commands, run from the repository root:
+Build and test from the repository root:
 
 ```sh
 npm install
@@ -70,8 +59,8 @@ npm run lint
 cd server && npm run test
 ```
 
-`npm install` also installs the packages of the client and the server. `npm run compile` bundles both into `client/out-min` and `server/out-min`. In VS Code, the Launch Client configuration opens a window with the extension loaded. To build a package, run `npx @vscode/vsce package`, then install the `.vsix` file with Extensions: Install from VSIX.
+In VS Code, the **Launch Client** configuration opens a window with the extension loaded. `npx @vscode/vsce package` builds a `.vsix` file.
 
 ## Credits and license
 
-PICO-8-LS is based on [PICO-8 LS](https://github.com/japhib/pico8-ls) by JanPaul Bergeson. Its parser derives from [luaparse](https://github.com/fstirlitz/luaparse). PICO-8 is made by Lexaloffle Games. PICO-8-LS is released under the MIT license, as stated in [LICENSE](LICENSE).
+PICO-8-LS is based on [PICO-8 LS](https://github.com/japhib/pico8-ls) by JanPaul Bergeson. Its parser derives from [luaparse](https://github.com/fstirlitz/luaparse). PICO-8-LS is released under the [MIT license](LICENSE).
